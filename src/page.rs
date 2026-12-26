@@ -374,9 +374,14 @@ fn hide_sent(body: &str) -> String {
     };
     let is_form = body.contains('=') && body.chars().all(|c| c.is_alphanumeric() || "%+-_.~[]*!'()&=".contains(c));
     if is_form {
+        // An encoded name can be a whole JSON login, so only an ordinary one is shown.
+        let ordinary = |name: &str| {
+            form_urlencoded::parse(name.as_bytes()).all(|(n, _)| n.chars().all(|c| c.is_alphanumeric() || "-_.[]".contains(c)))
+        };
         let hide = |pair: &str| match pair.split_once('=') {
-            Some((name, _)) if has_secret(pair) => format!("{name}=(hidden)"),
-            _ => pair.to_string(),
+            _ if !has_secret(pair) => pair.to_string(),
+            Some((name, _)) if ordinary(name) => format!("{name}=(hidden)"),
+            _ => "(hidden)".into(),
         };
         return body.split('&').map(hide).collect::<Vec<_>>().join("&");
     }
@@ -491,7 +496,8 @@ mod tests {
             assert!(!hide_in_url(url).contains("abc"), "{url}");
         }
         for body in ["password=x?abc&a=1", "user=paul\r\npassword=abc", "a=1;token=abc", "a=1&b=\"token\":\"abc\"", "user%5Bpass%5D=abc!", "user%5Bpin%5D=abc&note=hi,",
-            "data=%7B%22password%22%3A%22abc!%22%7D", "a=(password=abc)", "api%5Bkey%5D=abc&note=hi,", "api.key=abc&note=hi,", "api.key=abc"] {
+            "data=%7B%22password%22%3A%22abc!%22%7D", "a=(password=abc)", "api%5Bkey%5D=abc&note=hi,", "api.key=abc&note=hi,", "api.key=abc",
+            "%7B%22password%22%3A%22abc%22%7D=", "a=1&%7B%22password%22%3A%22abc%22%7D"] {
             assert!(!hide_sent(body).contains("abc"), "{body}");
         }
         for text in ["for(;;);{\"token\":\n\"abc\"}", "{\"a\":1}\n{\"token\":\"abc\"}", "data: {\"token\":\"abc\"}\n\ndata: [DONE]", "{\"token\":\"abc\", oops", "token=abc;{\"a\":1}", "{\"a\":1,\"url\":\"x=1&y=2\",\"otp\":\"abc\",}", "auth_code: abc"] {

@@ -1,0 +1,8 @@
+{
+  "name": "conjure",
+  "owner": { "name": "Paul Hellebrand" },
+  "description": "Conjure: a browser for your AI that you can watch.",
+  "plugins": [
+    { "name": "conjure", "source": "./plugin", "description": "Show things in windows on any of your screens, and work web pages while you watch." }
+  ]
+}

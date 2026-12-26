@@ -311,46 +311,50 @@ fn is_secret_field(name: &str) -> bool {
         .any(|s| joined.contains(s))
 }
 
-/// `a=1&password=x` with the secrets taken out.
-fn hide_in_form(form: &str) -> String {
-    let hide = |pair: &str| match pair.split_once('=') {
-        Some((name, _)) if form_urlencoded::parse(name.as_bytes()).any(|(name, _)| is_secret_field(&name)) => {
-            format!("{name}=(hidden)")
+/// `a=1&password=x` with the secrets taken out. `marks` are what separates the pairs.
+fn hide_pairs(text: &str, marks: &[char]) -> String {
+    let mut out = String::new();
+    let mut hiding = false;
+    for part in text.split_inclusive(marks) {
+        let pair = part.trim_end_matches(marks);
+        let name = pair.split_once('=').map(|(name, _)| name);
+        // A part without a name belongs to the value before it.
+        if let Some(name) = name {
+            hiding = form_urlencoded::parse(name.as_bytes()).any(|(name, _)| is_secret_field(&name));
         }
-        _ => pair.to_string(),
-    };
-    form.split('&').map(hide).collect::<Vec<_>>().join("&")
-}
-
-fn hide_in_url(url: &str) -> String {
-    // Sign-in pages hand over tokens after the # as well.
-    let (rest, fragment) = url.split_once('#').map_or((url, None), |(rest, f)| (rest, Some(f)));
-    let mut out = match rest.split_once('?') {
-        Some((page, query)) => format!("{page}?{}", hide_in_form(query)),
-        None => rest.into(),
-    };
-    if let Some(fragment) = fragment {
-        // Some apps keep a whole address there: #/signed-in?token=x
-        let (page, query) = fragment.rsplit_once('?').map_or(("", fragment), |(p, q)| (p, q));
-        let mark = if page.is_empty() { "" } else { "?" };
-        let _ = write!(out, "#{page}{mark}{}", hide_in_form(query));
+        match name {
+            Some(name) if hiding => out.extend([name, "=(hidden)"]),
+            None if hiding => {}
+            _ => out.push_str(pair),
+        }
+        out.push_str(&part[pair.len()..]);
     }
     out
 }
 
+/// Sign-in pages hand over tokens after the # as well, and some apps keep a whole address there.
+fn hide_in_url(url: &str) -> String {
+    hide_pairs(url, &['?', '#', '&'])
+}
+
 /// What a server answered. Pages and scripts are left alone: they are what one debugs.
 fn hide_received(text: &str, mime: &str) -> String {
-    if mime.contains("form-urlencoded") {
-        return hide_in_form(text);
-    }
     if let Some(json) = hide_in_json(text) {
         return json;
     }
-    if mime.contains("html") || mime.contains("javascript") || mime.contains("css") {
+    if ["html", "javascript", "css"].iter().any(|page| mime.contains(page)) {
         return text.into();
     }
-    // One JSON value per line, or a first line that is there to stop other sites, like )]}'
-    text.split('\n').map(|line| hide_in_json(line).unwrap_or(line.into())).collect::<Vec<_>>().join("\n")
+    // Several values, or one behind something that is there to stop other sites, like )]}'
+    let start = text.find('{').unwrap_or(0);
+    let values: Result<Vec<Value>, _> = serde_json::Deserializer::from_str(&text[start..]).into_iter().collect();
+    match values {
+        Ok(values) if !values.is_empty() => {
+            let hidden = values.iter().filter_map(|v| hide_in_json(&v.to_string()));
+            format!("{}{}", &text[..start], hidden.collect::<Vec<_>>().join("\n"))
+        }
+        _ => hide_sent(text),
+    }
 }
 
 /// `None` when this is not JSON. The text stays as it was when there is nothing to hide.
@@ -379,11 +383,11 @@ fn hide_sent(body: &str) -> String {
         return json;
     }
     if body.contains('=') && !body.contains(char::is_whitespace) {
-        return hide_in_form(body);
+        return hide_pairs(body, &['&']);
     }
     let lower = body.to_ascii_lowercase();
     if ["passw", "passcode", "pwd", "token", "secret", "cvc", "cvv", "card", "otp"].iter().any(|s| lower.contains(s)) {
-        return "(hidden: it may hold a password)".into();
+        return "(hidden: it may hold a password or a sign-in token)".into();
     }
     body.into()
 }
@@ -489,6 +493,14 @@ mod tests {
         assert_eq!(hide_in_url("https://a/?state=1#access_token=abc"), "https://a/?state=1#access_token=(hidden)");
         assert_eq!(hide_in_url("https://a/#/in?token=abc"), "https://a/#/in?token=(hidden)");
         assert_eq!(hide_in_url("https://a/b#part"), "https://a/b#part");
+        for url in ["https://a/#access_token=abc&state=/x?y=1", "https://a/#/in?token=abc&next=/x?y=1", "https://a/?token=q?abc"] {
+            assert!(!hide_in_url(url).contains("abc"), "{url}");
+        }
+        assert!(!hide_sent("password=x?abc&a=1").contains("abc"));
+        for text in ["for(;;);{\"token\":\n\"abc\"}", "{\"a\":1}\n{\"token\":\"abc\"}", "data: {\"token\":\"abc\"}\n\ndata: [DONE]", "{\"token\":\"abc\", oops"] {
+            assert!(!hide_received(text, "text/plain").contains("abc"), "{text}");
+        }
+        assert_eq!(hide_received("all good", "text/plain"), "all good");
         for name in ["userPin", "user[pass]", "one-time", "cardNumber", "OTPCode", "auth_code", "Password"] {
             assert!(is_secret_field(name), "{name}");
         }

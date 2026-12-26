@@ -223,7 +223,7 @@ fn answer(pipe: &mut File, events: &EventLoopProxy<Ev>) -> io::Result<()> {
     }
     let (reply, answer) = mpsc::channel();
     // A page can keep the browser busy for as long as it likes.
-    let patience = Duration::from_secs(if args[0] == "cdp" { 8 } else { 20 });
+    let patience = Duration::from_secs(if ["cdp", "sm"].contains(&args[0].as_str()) { 8 } else { 20 });
     let _ = events.send_event(Ev::Command { args, cwd, reply });
     let text = answer.recv_timeout(patience).unwrap_or_else(|_| format!("error: {NO_ANSWER}"));
     writeln!(pipe, "{}", json!(text))?;

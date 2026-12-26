@@ -13,6 +13,12 @@ type Res<T> = Result<T, String>;
 
 const MAX: usize = 8000;
 
+/// How long a page has to stay the same before it counts as finished.
+const QUIET: Duration = Duration::from_millis(50);
+/// How long to wait for data a click may have asked for.
+const DATA: Duration = Duration::from_millis(150);
+const RETRY: Duration = Duration::from_millis(10);
+
 pub struct Page {
     pub id: String,
 }
@@ -36,49 +42,48 @@ impl Page {
         serde_json::from_str(&reply).map_err(|e| e.to_string())
     }
 
-    fn frame(&self) -> Res<String> {
-        let tree = self.cdp("Page.getFrameTree", json!({}))?;
-        Ok(tree["frameTree"]["frame"]["id"].as_str().unwrap_or_default().into())
-    }
-
     /// Calls `sm` from page.js.
     fn sm(&self, call: &str) -> Res<Value> {
-        let world = self.cdp("Page.createIsolatedWorld", json!({ "frameId": self.frame()?, "worldName": "conjure" }))?;
-        let run = |expression: &str| {
-            let answer = self.cdp("Runtime.evaluate", json!({
-                "expression": expression, "contextId": world["executionContextId"], "returnByValue": true,
-            }))?;
-            value_of(&answer)
-        };
-        if run("typeof sm")? == "undefined" {
-            run(&format!("globalThis.sm = {}; 0", include_str!("page.js")))?;
-        }
-        run(&format!("sm.{call}"))
+        let answer = self.ask(&["sm", &self.id, call])?;
+        value_of(&serde_json::from_str(&answer).map_err(|e| e.to_string())?)
     }
 
-    /// Waits until the page has loaded and stopped changing, or has had long enough.
-    fn settle(&self) -> Res<()> {
-        let give_up = Instant::now() + Duration::from_secs(10);
-        let mut before = String::new();
-        while Instant::now() < give_up {
-            if self.ask(&["loading", "--id", &self.id])? == "false" {
-                // An error here is a page in the middle of being replaced.
-                let now = match self.sm("pulse()") {
-                    Err(e) if e == pipe::NO_ANSWER => return Err(e),
-                    now => now.map(|v| v.to_string()).unwrap_or_default(),
-                };
-                if !now.is_empty() && now == before {
-                    break;
-                }
-                before = now;
+    /// Waits until the page has loaded and been quiet for a moment, or has had long enough.
+    /// `acted` is for right after a click or a key, when the page may not have reacted yet.
+    fn settle(&self, acted: bool) -> Res<()> {
+        let start = Instant::now();
+        let mut again = acted;
+        while start.elapsed() < Duration::from_secs(10) {
+            let loading = self.ask(&["loading", "--id", &self.id])?;
+            // Data only counts for a moment: some pages keep a request open for minutes.
+            if loading == "true" || (loading == "data" && acted && start.elapsed() < DATA) {
+                again = true;
+                sleep(RETRY);
+                continue;
             }
-            sleep(Duration::from_millis(80));
+            match self.sm(&format!("quiet({again})")) {
+                Ok(ms) => {
+                    again = false;
+                    let quiet = Duration::from_secs_f64(ms.as_f64().unwrap_or(0.0) / 1000.0);
+                    if quiet >= QUIET {
+                        break;
+                    }
+                    sleep(QUIET - quiet);
+                }
+                Err(e) if e == pipe::NO_ANSWER => return Err(e),
+                // A page in the middle of being replaced.
+                Err(_) => sleep(RETRY),
+            }
         }
         Ok(())
     }
 
     pub fn read(&self, find: Option<&str>, max: usize) -> Res<String> {
-        self.settle()?;
+        self.settle(false)?;
+        self.text(find, max)
+    }
+
+    fn text(&self, find: Option<&str>, max: usize) -> Res<String> {
         let page = self.sm("read()")?;
         let text = page["text"].as_str().unwrap_or_default();
         let shown = match find {
@@ -90,7 +95,7 @@ impl Page {
 
     /// The window's content as a base64 JPEG.
     pub fn picture(&self) -> Res<String> {
-        self.settle()?;
+        self.settle(false)?;
         let shot = self.cdp("Page.captureScreenshot", json!({ "format": "jpeg", "quality": 75 }))?;
         Ok(shot["data"].as_str().unwrap_or_default().into())
     }
@@ -140,12 +145,12 @@ impl Page {
 
     /// What the page looks like once an action has had its effect.
     fn after(&self) -> Res<String> {
-        sleep(Duration::from_millis(120));
-        self.read(None, MAX)
+        self.settle(true)?;
+        self.text(None, MAX)
     }
 
     pub fn run_js(&self, code: &str) -> Res<String> {
-        self.settle()?;
+        self.settle(false)?;
         let answer = self.cdp("Runtime.evaluate", json!({
             "expression": code, "returnByValue": true, "awaitPromise": true, "replMode": true, "timeout": 5000,
         }))?;
@@ -159,7 +164,7 @@ impl Page {
     }
 
     pub fn console(&self, find: Option<&str>) -> Res<String> {
-        self.settle()?;
+        self.settle(false)?;
         // The first time, the browser answers this by replaying what the page already logged.
         self.cdp("Log.enable", json!({}))?;
         self.cdp("Runtime.enable", json!({}))?;
@@ -177,7 +182,7 @@ impl Page {
     }
 
     pub fn network(&self, find: Option<&str>) -> Res<String> {
-        self.settle()?;
+        self.settle(false)?;
         let log = self.log()?;
         let mut out = String::new();
         for r in log["network"].as_array().into_iter().flatten() {
@@ -223,7 +228,7 @@ impl Page {
 
     /// Without a `url`: the page's HTML as the server sent it, and the files it uses.
     pub fn source(&self, url: Option<&str>, find: Option<&str>, from: usize) -> Res<String> {
-        self.settle()?;
+        self.settle(false)?;
         self.cdp("Page.enable", json!({}))?;
         let tree = self.cdp("Page.getResourceTree", json!({}))?;
         let mut files = Vec::new();

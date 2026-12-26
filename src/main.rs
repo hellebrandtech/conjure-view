@@ -128,8 +128,9 @@ fn serve() {
         *flow = ControlFlow::Wait;
         match event {
             Event::UserEvent(Ev::Command { args, cwd, reply }) => {
-                if args[0] == "cdp" && !app.quitting {
-                    if let Err(e) = app.cdp(&args, &reply) {
+                if ["cdp", "sm"].contains(&args[0].as_str()) && !app.quitting {
+                    let asked = if args[0] == "cdp" { app.cdp(&args, &reply) } else { app.sm(&args, &reply) };
+                    if let Err(e) = asked {
                         let _ = reply.send(format!("error: {e}"));
                     }
                     return;
@@ -240,7 +241,12 @@ impl App {
                 all["loading"] = shown.loading.get().into();
                 Ok(all.to_string())
             }
-            "loading" => Ok(self.get(&id)?.loading.get().to_string()),
+            "loading" => {
+                let shown = self.get(&id)?;
+                let fetching = shown.log.borrow().is_fetching();
+                // "true" and "false" are what a session from before an update understands.
+                Ok(if shown.loading.get() { "true" } else if fetching { "data" } else { "false" }.into())
+            }
             "hello" => self.join(opts.arg()?),
             "monitors" => Ok(layout::describe_monitors(target)),
             "quit" => Ok("stopped".into()),
@@ -384,6 +390,13 @@ impl App {
         let [_, id, method, params] = args else { return Err("cdp needs an id, a method and params".into()) };
         let webview = self.get(id)?.webview.webview();
         devtools::call(&webview, method, params, Some(reply.clone())).map_err(|e| e.to_string())
+    }
+
+    /// `sm <id> <call>`: one call to page.js.
+    fn sm(&mut self, args: &[String], reply: &Sender<String>) -> Result<(), String> {
+        let [_, id, what] = args else { return Err("sm needs an id and a call".into()) };
+        let webview = self.get(id)?.webview.webview();
+        devtools::call_sm(&webview, what, reply.clone()).map_err(|e| e.to_string())
     }
 
     /// Tells the hover bar, in its own world, how the picture went.

@@ -173,7 +173,15 @@
       '', copy.outerHTML].join('\n');
   };
 
-  // Changes for as long as the page is still moving.
-  const pulse = () => `${document.readyState} ${document.getElementsByTagName('*').length} ${document.body?.textContent.length}`;
-  return { read, locate, focus, element, pulse, done: () => bars('block') };
+  // Changes for as long as the page is still moving. What we added ourselves does not count.
+  const pulse = () => `${document.readyState} ${document.querySelectorAll(':not([data-conjure])').length} ${document.body?.textContent.length}`;
+  // For how many ms the page has looked the same. `again` starts counting from now.
+  // It looks when asked and sets no timer, because a covered window's timers can run late.
+  let seen, since;
+  const quiet = (again) => {
+    const now = pulse();
+    if (again || now !== seen) [seen, since] = [now, performance.now()];
+    return performance.now() - since;
+  };
+  return { read, locate, focus, element, quiet, done: () => bars('block') };
 })()

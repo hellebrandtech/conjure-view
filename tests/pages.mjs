@@ -7,7 +7,7 @@ const PAGE = `<!doctype html><title>Order form</title><link rel=stylesheet href=
 <label><input type=checkbox id=c> Gift wrap</label><textarea id=t placeholder="Notes"></textarea><div contenteditable=true id=ce aria-label=Rich>hello</div>
 <input type=password placeholder=Password value=hunter2><button id=go onclick="out.textContent='Saved '+n.value+'/'+s.value+'/'+c.checked+'/'+t.value+'/'+ce.innerText;console.warn('saved it')">Save</button>
 <p id=out></p><div style="position:relative"><button style="width:90px;height:30px">Under</button><div class=modal style="position:absolute;inset:0">Cookie wall</div></div>
-<x-card></x-card><a href=/two target=_blank>Next page</a><form action=/find><input name=q placeholder=Search></form><button disabled>Nope</button>
+<x-card></x-card><a href=/two target=_blank>Next page</a><form action=/find><input name=q placeholder=Search></form><button disabled>Nope</button><button onclick="fetch('/late').then(r=>r.text()).then(x=>this.textContent=x)">Ask</button>
 <div style="height:3000px"></div><button onclick="this.textContent='Clicked far'">Far down</button>
 <button style="position:fixed;top:14px;left:50%;transform:translateX(-50%);width:120px;height:34px" onclick="this.textContent='Top hit'">Top middle</button>
 <script>console.log('early message',{a:1});customElements.define('x-card',class extends HTMLElement{connectedCallback(){this.attachShadow({mode:'open'}).innerHTML='<button onclick="this.textContent=\\'Shadow hit\\'">In shadow</button>'}});
@@ -17,6 +17,7 @@ const site = (q, r) => { const p = q.url.split('?')[0]; const send = (t, b) => {
   if (p === '/api/items') return send('application/json', '{"items":["alpha","beta"]}'); if (p === '/s.css') return send('text/css', 'body{color:#123456}#go{background:rgb(1,2,3)}');
   if (p === '/app.js') return send('text/javascript', 'function loadPrices(){/* find me */}'); if (p === '/two') return send('text/html', '<title>Two</title><h2>Second page</h2>');
   if (p === '/find') return send('text/html', '<title>Results</title>Results for ' + decodeURIComponent(q.url.split('q=')[1] ?? '')); if (p === '/slow') return setTimeout(() => send('text/html', '<title>Slow</title>Finally here'), 1500);
+  if (p === '/late') return setTimeout(() => send('text/plain', 'Answer came'), 80);
   if (p === '/login') return send('text/html', '<title>Login</title><form><input name=user aria-label=User><input type=text name=user_password aria-label=Shown value=hunter2><input autocomplete="billing cc-number" aria-label=Number value=4111></form><script>fetch("/api/session?code=c0de",{method:"POST",body:JSON.stringify({user:"paul",password:"hunter2"})})</script>');
   if (p === '/api/session') return send('application/json', '{"access_token":"t0ken","name":"paul"}');
   if (p === '/hang') return send('text/html', '<title>Hang</title><script>setTimeout(()=>{for(;;);},300)</script>x'); send('text/html', PAGE); };
@@ -39,6 +40,7 @@ r = await a.call('click', { ref: ref(t, 'Gift wrap') }); ok('checkbox', /"Gift w
 await a.call('type', { ref: ref(t, 'Notes'), text: 'line' }); r = await a.call('type', { ref: ref(t, 'Rich'), text: 'rich!' });
 r = await a.call('click', { ref: ref(t, 'Save') }); ok('click runs the page', r.text.includes('Saved Zoë "Q" 😀!/Large size/true/line/rich!'), r);
 r = await a.call('click', { ref: ref(t, 'In shadow') }); ok('click in a web component', r.text.includes('Shadow hit'), r);
+r = await a.call('click', { ref: ref(t, 'Ask') }); ok('waits for what a click fetches', r.text.includes('Answer came'), r);
 r = await a.call('click', { ref: ref(t, 'Far down') }); ok('scrolls to what it clicks', r.text.includes('Clicked far'), r);
 r = await a.call('click', { ref: ref(t, 'Top middle') }); ok('hover bar never catches a click', r.text.includes('Top hit'), r);
 r = await a.call('click', { ref: ref(t, 'Under') }); ok('covered button is refused', r.err && r.text.includes('covered by <div> "Cookie wall"'), r);

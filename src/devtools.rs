@@ -31,6 +31,12 @@ impl Log {
         json!({ "console": self.console, "network": self.network })
     }
 
+    /// Whether something the page's scripts asked for is still on its way.
+    pub fn is_fetching(&self) -> bool {
+        // "ms" is only there once a request has ended, well or badly.
+        self.network.iter().any(|r| r["ms"].is_null() && (r["type"] == "Fetch" || r["type"] == "XHR"))
+    }
+
     fn request(&mut self, id: &Value) -> Option<&mut Value> {
         self.network.iter_mut().rev().find(|r| r["id"] == *id)
     }
@@ -182,6 +188,29 @@ fn listen(webview: &ICoreWebView2, event: &str, heard: impl Fn(&ICoreWebView2, V
     }
 }
 
+/// Calls `sm` from page.js, in its own world beside the page. The answer is the one to
+/// `Runtime.evaluate`.
+pub fn call_sm(webview: &ICoreWebView2, what: &str, reply: Sender<String>) -> Result<()> {
+    // hasOwn, because an element with the id "sm" also shows up as `globalThis.sm`.
+    let script = format!(
+        "Object.hasOwn(globalThis, 'sm') || (globalThis.sm = {});\nsm.{what}", include_str!("page.js"),
+    );
+    let page = webview.clone();
+    call_then(webview, "Page.getFrameTree", "{}", move |answer| {
+        let world = json!({ "frameId": parse(answer)["frameTree"]["frame"]["id"], "worldName": "conjure" });
+        let same_page = page.clone();
+        let _ = call_then(&page, "Page.createIsolatedWorld", &world.to_string(), move |answer| {
+            // Without a world the script would run in the page itself, which must never happen.
+            let Some(world) = parse(answer)["executionContextId"].as_u64() else {
+                let _ = reply.send("error: the page is being replaced".into());
+                return;
+            };
+            let params = json!({ "expression": script, "contextId": world, "returnByValue": true });
+            let _ = call(&same_page, "Runtime.evaluate", &params.to_string(), Some(reply));
+        });
+    })
+}
+
 /// The answer goes to `reply` when the browser has it, not before this returns.
 pub fn call(webview: &ICoreWebView2, method: &str, params: &str, reply: Option<Sender<String>>) -> Result<()> {
     call_then(webview, method, params, move |answer| {
@@ -224,6 +253,18 @@ mod tests {
         let all = log.to_json();
         assert_eq!((&all["network"][0]["status"], &all["network"][1]["status"]), (&json!(301), &json!(200)));
         assert_eq!(all["network"][1]["ms"], 250.0);
+    }
+
+    #[test]
+    fn knows_when_a_script_is_waiting_for_an_answer() {
+        let mut log = Log::default();
+        let send = |id: &str, kind: &str| json!({ "requestId": id, "timestamp": 1.0, "type": kind, "request": {} });
+        log.record("Network.requestWillBeSent", &send("1", "Image"));
+        assert!(!log.is_fetching());
+        log.record("Network.requestWillBeSent", &send("2", "Fetch"));
+        assert!(log.is_fetching());
+        log.record("Network.loadingFailed", &json!({ "requestId": "2", "timestamp": 2.0, "errorText": "x" }));
+        assert!(!log.is_fetching());
     }
 
     #[test]

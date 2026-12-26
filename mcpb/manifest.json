@@ -1,7 +1,7 @@
 {
   "manifest_version": "0.3",
   "name": "conjure",
-  "display_name": "Conjure",
+  "display_name": "Conjure View",
   "version": "0.3.3",
   "license": "MIT",
   "description": "A browser Claude shows you in windows of any shape, on any of your screens.",

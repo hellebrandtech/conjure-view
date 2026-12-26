@@ -1,6 +1,6 @@
-# Conjure
+# Conjure View
 
-A browser for your AI that you can watch.
+A browser for your AI that you can watch. The command is `conjure`, so just say "conjure that up".
 
 Ask for something and it appears on your screen: a web page, PDF, picture, video or text file, in a
 borderless window of any shape, on any of your monitors. The AI can also read the page, click, type
@@ -13,7 +13,7 @@ works with Claude Code, Claude Desktop, Codex and the ChatGPT desktop app.
 
 Needs Windows 11, or Windows 10 with the
 [WebView2 runtime](https://developer.microsoft.com/microsoft-edge/webview2). Get the files from the
-[latest release](https://github.com/hellebrandanalytics/conjure/releases/latest). The program is not
+[latest release](https://github.com/hellebrandanalytics/conjure-view/releases/latest). The program is not
 signed yet, so Windows may warn you about it.
 
 - **Claude Desktop:** `conjure.mcpb`, in Settings > Extensions > Advanced settings > Install Extension.

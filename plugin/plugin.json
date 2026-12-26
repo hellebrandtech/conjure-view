@@ -7,7 +7,7 @@
   "extensions": {
     "com.openai": {
       "interface": {
-        "displayName": "Conjure",
+        "displayName": "Conjure View",
         "shortDescription": "Put pages, PDFs and videos on your screens and work web pages while you watch.",
         "category": "Productivity",
         "capabilities": ["Read", "Write"],

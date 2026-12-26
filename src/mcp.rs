@@ -115,7 +115,7 @@ impl Session {
             },
             _ => return None,
         };
-        Some(answer.map(|t| text(format!("{FROM_PAGE}{t}"))))
+        Some(answer.map(|t| text(format!("{FROM_PAGE}{t}"))).map_err(|e| format!("{FROM_PAGE}{e}")))
     }
 
     fn call(&self, tool: &str, args: &Value) -> Result<String, String> {

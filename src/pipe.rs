@@ -4,6 +4,7 @@
 
 use std::fs::{File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Read, Write};
+use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle};
 use std::os::windows::process::CommandExt;
 use std::process::{Command, Stdio};
@@ -12,22 +13,26 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use tao::event_loop::EventLoopProxy;
-use windows::Win32::Foundation::{HANDLE, HANDLE_FLAG_INHERIT, HANDLE_FLAGS, SetHandleInformation};
+use windows::Win32::Foundation::{CloseHandle, HANDLE, HANDLE_FLAG_INHERIT, HANDLE_FLAGS, SetHandleInformation};
 use windows::Win32::Storage::FileSystem::{
     FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAGS_AND_ATTRIBUTES, PIPE_ACCESS_DUPLEX,
+    SECURITY_IDENTIFICATION,
 };
 use windows::Win32::System::Pipes::{
-    ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PIPE_REJECT_REMOTE_CLIENTS,
+    ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, GetNamedPipeServerProcessId, PIPE_REJECT_REMOTE_CLIENTS,
     PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES,
 };
-use windows::Win32::System::Threading::CREATE_NO_WINDOW;
+use windows::Win32::System::Threading::{CREATE_NO_WINDOW, OpenProcess, PROCESS_VM_READ};
 use windows::core::HSTRING;
 
 use crate::Ev;
 
-/// `CONJURE_PIPE` gives a test its own server, apart from the one in use.
+/// Each Windows user has their own. `CONJURE_PIPE` gives a test its own server, apart from
+/// the one in use.
 fn path() -> String {
-    format!(r"\\.\pipe\{}", std::env::var("CONJURE_PIPE").as_deref().unwrap_or("conjure"))
+    let name = std::env::var("CONJURE_PIPE")
+        .unwrap_or_else(|_| format!("conjure-{}", std::env::var("USERNAME").unwrap_or_default()));
+    format!(r"\\.\pipe\{name}")
 }
 
 pub const NO_ANSWER: &str = "no answer from the page; it may be frozen";
@@ -90,7 +95,8 @@ fn connect(start: bool) -> io::Result<File> {
     let give_up = Instant::now() + Duration::from_secs(10);
     let mut started = false;
     loop {
-        match OpenOptions::new().read(true).write(true).open(path()) {
+        match OpenOptions::new().read(true).write(true).security_qos_flags(SECURITY_IDENTIFICATION.0).open(path()) {
+            Ok(pipe) => return ours(pipe),
             Err(e) if e.raw_os_error() == Some(ERROR_FILE_NOT_FOUND) && !start => {
                 return Err(io::Error::new(io::ErrorKind::NotFound, "conjure is not running"));
             }
@@ -105,6 +111,19 @@ fn connect(start: bool) -> io::Result<File> {
         }
         std::thread::sleep(Duration::from_millis(10));
     }
+}
+
+/// Pipe names are first come, first served, so another user of this PC could sit on ours and
+/// read what we send. Windows lets us look inside our own processes only.
+fn ours(pipe: File) -> io::Result<File> {
+    let mut server = 0;
+    unsafe {
+        GetNamedPipeServerProcessId(HANDLE(pipe.as_raw_handle()), &mut server)?;
+        let process = OpenProcess(PROCESS_VM_READ, false, server)
+            .map_err(|_| io::Error::other("another user's program has taken conjure's place"))?;
+        let _ = CloseHandle(process);
+    }
+    Ok(pipe)
 }
 
 /// Otherwise the server inherits our output pipe and whoever ran us waits on it forever.

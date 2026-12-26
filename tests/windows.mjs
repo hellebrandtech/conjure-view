@@ -1,5 +1,5 @@
 import { spawn, execFileSync, spawnSync } from 'node:child_process';
-const [exe, dir] = process.argv.slice(2); let bad = 0;
+const [exe, dir] = process.argv.slice(2); process.env.CONJURE_PIPE = 'conjure-test-windows'; let bad = 0;
 const ok = (name, pass, got) => { if (!pass) bad++; console.log(pass ? 'ok  ' : 'FAIL', name, pass ? '' : JSON.stringify(got)); };
 function session() {
   const p = spawn(exe, ['mcp']); let buf = '', n = 0; const wait = {};

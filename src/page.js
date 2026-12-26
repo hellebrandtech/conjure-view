@@ -29,7 +29,10 @@
       el.querySelector('img[alt]')?.alt || el.querySelector('svg title')?.textContent || el.querySelector('[title]')?.title ||
       (el.matches('input[type=submit],input[type=button]') && el.value) || el.getAttribute('name') || '');
   };
-  const isSecret = (el) => el.matches('input[type=password],[autocomplete^="cc-"],[autocomplete="one-time-code"]');
+  // By name as well, for a password field that a "show" button has turned into a plain one.
+  const isSecret = (el) => el.matches('input,textarea,select') && (el.type === 'password' ||
+    /(^|\s)(cc-\S+|one-time-code|(current|new)-password)(\s|$)/i.test(el.getAttribute('autocomplete')) ||
+    /passw|passcode|cvc|cvv|card.?num|one.?time|(^|[^a-z])otp([^a-z]|$)/i.test(`${el.name} ${el.id}`));
   const INPUTS = { checkbox: 'checkbox', radio: 'radio', submit: 'button', button: 'button', reset: 'button', image: 'button', range: 'slider', file: 'file', text: 'textbox' };
   const kindOf = (el) => {
     if (el.getAttribute('role')) return el.getAttribute('role');

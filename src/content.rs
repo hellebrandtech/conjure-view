@@ -1,6 +1,6 @@
 //! Turns what was asked for (a link or a file) into a URL the window can load.
 
-use std::path::Path;
+use std::path::{Component, Path, Prefix};
 
 use url::Url;
 
@@ -10,6 +10,12 @@ pub fn resolve(what: &str, cwd: &Path, pages: &Path, id: &str) -> Result<String,
         return Ok(Url::parse(what).map_err(|e| e.to_string())?.into());
     }
     let path = std::path::absolute(cwd.join(what)).map_err(|e| e.to_string())?;
+    // Even looking at \\server\share sends that server the user's Windows sign-in.
+    if let Some(Component::Prefix(p)) = path.components().next()
+        && !matches!(p.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_))
+    {
+        return Err("that is on another computer; copy it to this one first".into());
+    }
     if !path.is_file() {
         // "example.com/page" without the https://
         let host = what.split('/').next().unwrap_or_default();
@@ -69,6 +75,9 @@ mod tests {
         assert_eq!(go("example.com/a").unwrap(), "https://example.com/a");
         assert!(go("missing file.pdf").is_err());
         assert!(go(r"C:\nope\x.png").is_err());
+        for share in [r"\\host\share\x.png", "//host/share/x.png", r"\\?\UNC\host\share\x.png"] {
+            assert!(go(share).unwrap_err().contains("another computer"), "{share}");
+        }
     }
 
     #[test]

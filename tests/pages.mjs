@@ -1,6 +1,6 @@
-import http from 'node:http'; import { spawn, spawnSync } from 'node:child_process'; import fs from 'node:fs';
+import http from 'node:http'; import { spawn, spawnSync } from 'node:child_process'; import fs from 'node:fs'; import os from 'node:os';
 const [exe, dir] = process.argv.slice(2), sleep = ms => new Promise(r => setTimeout(r, ms)); let bad = 0;
-const env = { ...process.env, CONJURE_PIPE: 'conjure-test', USERPROFILE: dir + '/home' }; fs.mkdirSync(env.USERPROFILE, { recursive: true });
+const env = { ...process.env, CONJURE_PIPE: 'conjure-test', USERPROFILE: fs.mkdtempSync(os.tmpdir() + '/conjure-') };
 const ok = (name, pass, got) => { if (!pass) bad++; console.log(pass ? 'ok  ' : 'FAIL', name, pass ? '' : '\n' + String(typeof got === 'string' ? got : JSON.stringify(got)).slice(0, 900)); };
 const PAGE = `<!doctype html><title>Order form</title><link rel=stylesheet href=/s.css><h1>Order <em>form</em></h1><p style="display:none">SECRET-HIDDEN</p>
 <label for=n>Your name</label><input id=n value=old><label>Size <select id=s><option>Small<option>Large size</select></label>
@@ -17,6 +17,8 @@ const site = (q, r) => { const p = q.url.split('?')[0]; const send = (t, b) => {
   if (p === '/api/items') return send('application/json', '{"items":["alpha","beta"]}'); if (p === '/s.css') return send('text/css', 'body{color:#123456}#go{background:rgb(1,2,3)}');
   if (p === '/app.js') return send('text/javascript', 'function loadPrices(){/* find me */}'); if (p === '/two') return send('text/html', '<title>Two</title><h2>Second page</h2>');
   if (p === '/find') return send('text/html', '<title>Results</title>Results for ' + decodeURIComponent(q.url.split('q=')[1] ?? '')); if (p === '/slow') return setTimeout(() => send('text/html', '<title>Slow</title>Finally here'), 1500);
+  if (p === '/login') return send('text/html', '<title>Login</title><form><input name=user aria-label=User><input type=text name=user_password aria-label=Shown value=hunter2><input autocomplete="billing cc-number" aria-label=Number value=4111></form><script>fetch("/api/session?code=c0de",{method:"POST",body:JSON.stringify({user:"paul",password:"hunter2"})})</script>');
+  if (p === '/api/session') return send('application/json', '{"access_token":"t0ken","name":"paul"}');
   if (p === '/hang') return send('text/html', '<title>Hang</title><script>setTimeout(()=>{for(;;);},300)</script>x'); send('text/html', PAGE); };
 const s1 = http.createServer(site).listen(0, '127.0.0.1'), s2 = http.createServer(site).listen(0, '127.0.0.2'); await sleep(60);
 const U = `http://127.0.0.1:${s1.address().port}`, V = `http://127.0.0.2:${s2.address().port}`;
@@ -49,15 +51,19 @@ r = await a.call('inspect', { what: 'source', url: 'app.js', find: 'loadprices' 
 r = await a.call('inspect', { what: 'element', ref: ref(t, 'Save') }); ok('element styles', r.text.includes('background-color: rgb(1, 2, 3)') && r.text.includes('button#go'), r);
 r = await a.call('run_js', { code: 'const z = await Promise.resolve([1,2]); z.map(x=>x*2)' }); ok('run_js', r.text.replace(/\s/g, '').includes('[2,4]'), r);
 r = await a.call('run_js', { code: 'nope.x' }); ok('run_js error', r.err && r.text.includes('nope is not defined'), r);
-r = await a.call('read', { as: 'picture' }); ok('picture', r.img?.length > 5000, r); if (r.img) fs.writeFileSync(dir + '/look.jpg', Buffer.from(r.img, 'base64'));
+r = await a.call('read', { as: 'picture' }); ok('picture', r.img?.length > 5000, r); if (r.img) fs.writeFileSync(env.USERPROFILE + '/look.jpg', Buffer.from(r.img, 'base64'));
 r = await a.call('type', { ref: ref(t, 'Search'), text: 'cats', enter: true }); ok('enter submits, returns the new page', r.text.includes('Results for cats'), r);
 r = await a.call('click', { ref: 3 }); ok('old numbers are refused', r.err, r);
 r = await a.call('show', { target: U }); r = await a.call('read'); r = await a.call('click', { ref: ref(r.text, 'Next page') }); ok('new-tab link opens here', r.text.includes('## Second page'), r);
 await a.call('show', { target: U + '/slow' }); r = await a.call('read'); ok('read waits for a slow page', r.text.includes('Finally here'), r);
 await a.call('show', { target: V }); r = await a.call('read'); r = await a.call('type', { ref: ref(r.text, 'Password'), text: 'x' }); ok('password refused on a real site', r.err && r.text.includes('themselves'), r);
+await a.call('show', { target: V + '/login' }); r = await a.call('read'); ok('shown passwords and cards stay hidden', !/hunter2|4111/.test(r.text) && r.text.includes('(hidden)'), r);
+r = await a.call('type', { ref: ref(r.text, 'Number'), text: '1' }); ok('card with a prefix is refused, marked as from the page', r.err && r.text.includes('themselves') && r.text.startsWith('[From the web page'), r);
+r = await a.call('inspect', { what: 'network', find: 'session' }); ok('code in an address hidden', !r.text.includes('c0de'), r); r = await a.call('inspect', { what: 'request', id: r.text.match(/id=(\S+)/)?.[1] }); ok('login request hides secrets', !/hunter2|t0ken|c0de/.test(r.text) && r.text.includes('paul'), r);
+r = await a.call('show', { target: '//127.0.0.1/share/x.png' }); ok('network share refused', r.err && r.text.includes('another computer'), r);
 await a.call('show', { target: U + '/hang', window: 'stuck', monitor: 4, size: '300x300', at: 'top-left' }); await sleep(1200); const ts = Date.now(); let took; const stuck = a.call('read', { window: 'stuck' }).then(x => (took = Date.now() - ts, x));
 const b = session(); t0 = Date.now(); await b.call('show', { target: U + '/two', ...at }); r = await b.call('read'); ok(`a frozen page does not block others (${Date.now() - t0} ms)`, r.text.includes('Second page'), r);
 r = await stuck; ok(`frozen page gives up (${took} ms)`, r.err && r.text.includes('may be frozen') && took < 10000, r); r = await a.call('close', { window: 'stuck' }); ok('frozen page can be closed', !r.err, r);
 await a.call('close'); await b.call('close'); a.p.stdin.end(); b.p.stdin.end(); await sleep(1500);
 ok('background app exits after the last session', spawnSync(exe, ['quit'], { env, encoding: 'utf8' }).stdout.includes('not running'));
-fs.writeFileSync(dir + '/stop', ''); console.log(bad ? bad + ' FAILED' : 'all passed'); process.exit(0);
+console.log(bad ? bad + ' FAILED' : 'all passed'); process.exit(0);

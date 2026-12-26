@@ -2,7 +2,7 @@
   "manifest_version": "0.3",
   "name": "conjure",
   "display_name": "Conjure",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "A browser Claude shows you in windows of any shape, on any of your screens.",
   "long_description": "Ask Claude to put a web page, PDF, picture or video on one of your screens. It can also read the page, click, type and use developer tools while you watch.\n\nEverything runs on this PC. Logins made in its windows are kept in the .conjure folder of your user profile.",
   "author": { "name": "Paul Hellebrand" },

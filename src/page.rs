@@ -188,7 +188,7 @@ impl Page {
             let kb = r["bytes"].as_f64().unwrap_or(0.0) / 1024.0;
             let _ = writeln!(
                 out, "{} {status} {} {} {kb:.1}KB {}ms id={}",
-                plain(&r["method"]), plain(&r["type"]), clip(&plain(&r["url"]), 200), r["ms"].as_f64().unwrap_or(0.0), plain(&r["id"]),
+                plain(&r["method"]), plain(&r["type"]), clip(&hide_in_url(&plain(&r["url"])), 200), r["ms"].as_f64().unwrap_or(0.0), plain(&r["id"]),
             );
         }
         Ok(listing(&out, find, "No requests recorded."))
@@ -198,7 +198,7 @@ impl Page {
         let log = self.log()?;
         let all = log["network"].as_array().map(Vec::as_slice).unwrap_or_default();
         let r = all.iter().rev().find(|r| r["id"] == id).ok_or("no request with that id; list the network again")?;
-        let mut out = format!("{} {}\nstatus {}  {}\n", plain(&r["method"]), plain(&r["url"]), r["status"], plain(&r["mime"]));
+        let mut out = format!("{} {}\nstatus {}  {}\n", plain(&r["method"]), hide_in_url(&plain(&r["url"])), r["status"], plain(&r["mime"]));
         for (title, key) in [("sent headers", "sent"), ("received headers", "received")] {
             let _ = writeln!(out, "\n{title}:");
             for (name, value) in r[key].as_object().into_iter().flatten() {
@@ -207,11 +207,14 @@ impl Page {
             }
         }
         if let Some(sent) = r["body"].as_str() {
-            let _ = writeln!(out, "\nsent body:\n{}", clip(sent, 2000));
+            let _ = writeln!(out, "\nsent body:\n{}", clip(&hide_sent(sent), 2000));
         }
         let body = match self.cdp("Network.getResponseBody", json!({ "requestId": id })) {
             Ok(b) if b["base64Encoded"] == true => "(binary)".into(),
-            Ok(b) => excerpt(b["body"].as_str().unwrap_or_default(), find, from),
+            Ok(b) => {
+                let text = b["body"].as_str().unwrap_or_default();
+                excerpt(&hide_in_json(text).unwrap_or(text.into()), find, from)
+            }
             Err(e) => format!("(not available: {e})"),
         };
         Ok(format!("{out}\nresponse body:\n{body}"))
@@ -280,6 +283,67 @@ fn collect(tree: &Value, files: &mut Vec<(String, String, String)>) {
 fn is_secret_header(name: &str) -> bool {
     let name = name.to_ascii_lowercase();
     ["cookie", "authorization", "token", "api-key", "apikey", "secret", "csrf"].iter().any(|s| name.contains(s))
+}
+
+/// The names forms and APIs give to what nobody but the user should see.
+fn is_secret_field(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    ["pass", "pin", "code", "otp"].contains(&name.as_str())
+        || ["passw", "passcode", "passphrase", "pwd", "token", "secret", "cvc", "cvv", "card", "ssn", "apikey", "api_key", "credential"]
+            .iter()
+            .any(|s| name.contains(s))
+}
+
+/// `a=1&password=x` with the secrets taken out.
+fn hide_in_form(form: &str) -> String {
+    let hide = |pair: &str| match pair.split_once('=') {
+        Some((name, _)) if is_secret_field(name) => format!("{name}=(hidden)"),
+        _ => pair.to_string(),
+    };
+    form.split('&').map(hide).collect::<Vec<_>>().join("&")
+}
+
+fn hide_in_url(url: &str) -> String {
+    // Sign-in pages hand over tokens after the # as well.
+    match url.find(['?', '#']) {
+        Some(i) => format!("{}{}", &url[..=i], hide_in_form(&url[i + 1..])),
+        None => url.into(),
+    }
+}
+
+/// `None` when this is not JSON. The text stays as it was when there is nothing to hide.
+fn hide_in_json(text: &str) -> Option<String> {
+    fn hide(v: &mut Value) -> bool {
+        match v {
+            Value::Array(list) => list.iter_mut().fold(false, |any, v| hide(v) | any),
+            Value::Object(fields) => fields.iter_mut().fold(false, |any, (name, v)| {
+                // {"code": 404} is an error number, not a sign-in code.
+                let harmless = v.is_null() || v.is_boolean() || (v.is_number() && name == "code");
+                if is_secret_field(name) && !harmless {
+                    *v = json!("(hidden)");
+                    return true;
+                }
+                hide(v) | any
+            }),
+            _ => false,
+        }
+    }
+    let mut v: Value = serde_json::from_str(text).ok()?;
+    Some(if hide(&mut v) { v.to_string() } else { text.into() })
+}
+
+fn hide_sent(body: &str) -> String {
+    if let Some(json) = hide_in_json(body) {
+        return json;
+    }
+    if body.contains('=') && !body.contains(char::is_whitespace) {
+        return hide_in_form(body);
+    }
+    let lower = body.to_ascii_lowercase();
+    if ["passw", "passcode", "pwd", "token", "secret", "cvc", "cvv", "card", "otp"].iter().any(|s| lower.contains(s)) {
+        return "(hidden: it may hold a password)".into();
+    }
+    body.into()
 }
 
 fn plain(v: &Value) -> String {
@@ -369,5 +433,17 @@ mod tests {
             assert!(is_secret_header(name), "{name}");
         }
         assert!(!is_secret_header("content-type"));
+    }
+
+    #[test]
+    fn typed_secrets_are_hidden_in_requests() {
+        assert_eq!(hide_sent("user=paul&user%5Bpassword%5D=hunter2&pin=12"), "user=paul&user%5Bpassword%5D=(hidden)&pin=(hidden)");
+        let json = hide_sent(r#"{"user":"paul","login":{"Password":"hunter2","card":{"number":4111}},"list":[{"otp":123456}]}"#);
+        assert!(json.contains("paul") && !json.contains("hunter2") && !json.contains("4111") && !json.contains("123456"), "{json}");
+        assert!(!hide_sent("--x\r\nname=\"password\"\r\n\r\nhunter2").contains("hunter2"));
+        assert_eq!(hide_sent(r#"{ "want": 2, "code": 404 }"#), r#"{ "want": 2, "code": 404 }"#);
+        assert_eq!(hide_in_url("https://a/cb?state=1&code=abc"), "https://a/cb?state=1&code=(hidden)");
+        assert_eq!(hide_in_url("https://a/cb#access_token=abc&x=1"), "https://a/cb#access_token=(hidden)&x=1");
+        assert_eq!(hide_in_json("<html>password"), None);
     }
 }

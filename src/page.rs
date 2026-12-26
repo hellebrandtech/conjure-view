@@ -311,11 +311,12 @@ fn is_secret_field(name: &str) -> bool {
         .any(|s| joined.contains(s))
 }
 
-/// `a=1&password=x` with the secrets taken out. `marks` are what separates the pairs.
-fn hide_pairs(text: &str, marks: &[char]) -> String {
+/// Sign-in pages hand over tokens after the # as well, and some apps keep a whole address there.
+fn hide_in_url(url: &str) -> String {
+    let marks = ['?', '#', '&'];
     let mut out = String::new();
     let mut hiding = false;
-    for part in text.split_inclusive(marks) {
+    for part in url.split_inclusive(marks) {
         let pair = part.trim_end_matches(marks);
         let was_hiding = hiding;
         let name = pair.split_once('=').map(|(name, _)| name);
@@ -332,11 +333,6 @@ fn hide_pairs(text: &str, marks: &[char]) -> String {
         out.push_str(&part[pair.len()..]);
     }
     out
-}
-
-/// Sign-in pages hand over tokens after the # as well, and some apps keep a whole address there.
-fn hide_in_url(url: &str) -> String {
-    hide_pairs(url, &['?', '#', '&'])
 }
 
 /// What a server answered. Pages and scripts are left alone: they are what one debugs.
@@ -371,13 +367,20 @@ fn hide_sent(body: &str) -> String {
     if let Some(json) = hide_in_json(body) {
         return json;
     }
+    let mentions = |text: &str| text.split(|c: char| !c.is_alphanumeric() && c != '_' && c != '-').any(is_secret_field);
+    // In the value too: some sites send a whole JSON login as one field.
+    let has_secret = |form: &str| {
+        form_urlencoded::parse(form.as_bytes()).any(|(name, value)| is_secret_field(&name) || mentions(&name) || mentions(&value))
+    };
     let is_form = body.contains('=') && body.chars().all(|c| c.is_alphanumeric() || "%+-_.~[]*!'()&=".contains(c));
     if is_form {
-        return hide_pairs(body, &['&']);
+        let hide = |pair: &str| match pair.split_once('=') {
+            Some((name, _)) if has_secret(pair) => format!("{name}=(hidden)"),
+            _ => pair.to_string(),
+        };
+        return body.split('&').map(hide).collect::<Vec<_>>().join("&");
     }
-    let decoded: String = form_urlencoded::parse(body.as_bytes()).map(|(name, value)| format!("{name} {value} ")).collect();
-    let mentions = |text: &str| text.split(|c: char| !c.is_alphanumeric() && c != '_' && c != '-').any(is_secret_field);
-    if mentions(body) || mentions(&decoded) {
+    if mentions(body) || has_secret(body) {
         return "(hidden: it may hold a password or a sign-in token)".into();
     }
     body.into()
@@ -487,7 +490,8 @@ mod tests {
         for url in ["https://a/#access_token=abc&state=/x?y=1", "https://a/#/in?token=abc&next=/x?y=1", "https://a/?token=q?abc", "https://a/?token=q?x=abc", "https://a/?token=q?x=1?abc&b=2"] {
             assert!(!hide_in_url(url).contains("abc"), "{url}");
         }
-        for body in ["password=x?abc&a=1", "user=paul\r\npassword=abc", "a=1;token=abc", "a=1&b=\"token\":\"abc\"", "user%5Bpass%5D=abc!", "user%5Bpin%5D=abc&note=hi,"] {
+        for body in ["password=x?abc&a=1", "user=paul\r\npassword=abc", "a=1;token=abc", "a=1&b=\"token\":\"abc\"", "user%5Bpass%5D=abc!", "user%5Bpin%5D=abc&note=hi,",
+            "data=%7B%22password%22%3A%22abc!%22%7D", "a=(password=abc)", "api%5Bkey%5D=abc&note=hi,", "api.key=abc&note=hi,", "api.key=abc"] {
             assert!(!hide_sent(body).contains("abc"), "{body}");
         }
         for text in ["for(;;);{\"token\":\n\"abc\"}", "{\"a\":1}\n{\"token\":\"abc\"}", "data: {\"token\":\"abc\"}\n\ndata: [DONE]", "{\"token\":\"abc\", oops", "token=abc;{\"a\":1}", "{\"a\":1,\"url\":\"x=1&y=2\",\"otp\":\"abc\",}", "auth_code: abc"] {

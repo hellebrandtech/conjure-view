@@ -5,7 +5,7 @@
 use std::fs::{File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::windows::fs::OpenOptionsExt;
-use std::os::windows::io::{AsRawHandle, FromRawHandle};
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::os::windows::process::CommandExt;
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
@@ -13,7 +13,11 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use tao::event_loop::EventLoopProxy;
-use windows::Win32::Foundation::{CloseHandle, HANDLE, HANDLE_FLAG_INHERIT, HANDLE_FLAGS, SetHandleInformation};
+use windows::Win32::Foundation::{
+    HANDLE, HANDLE_FLAG_INHERIT, HANDLE_FLAGS, HLOCAL, LocalFree, SetHandleInformation,
+};
+use windows::Win32::Security::Authorization::ConvertSidToStringSidW;
+use windows::Win32::Security::{GetTokenInformation, TOKEN_QUERY, TOKEN_USER, TokenUser};
 use windows::Win32::Storage::FileSystem::{
     FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAGS_AND_ATTRIBUTES, PIPE_ACCESS_DUPLEX,
     SECURITY_IDENTIFICATION,
@@ -22,8 +26,10 @@ use windows::Win32::System::Pipes::{
     ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, GetNamedPipeServerProcessId, PIPE_REJECT_REMOTE_CLIENTS,
     PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES,
 };
-use windows::Win32::System::Threading::{CREATE_NO_WINDOW, OpenProcess, PROCESS_VM_READ};
-use windows::core::HSTRING;
+use windows::Win32::System::Threading::{
+    CREATE_NO_WINDOW, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
+};
+use windows::core::{HSTRING, PWSTR};
 
 use crate::Ev;
 
@@ -114,16 +120,37 @@ fn connect(start: bool) -> io::Result<File> {
 }
 
 /// Pipe names are first come, first served, so another user of this PC could sit on ours and
-/// read what we send. Windows lets us look inside our own processes only.
+/// read what we send.
 fn ours(pipe: File) -> io::Result<File> {
     let mut server = 0;
-    unsafe {
-        GetNamedPipeServerProcessId(HANDLE(pipe.as_raw_handle()), &mut server)?;
-        let process = OpenProcess(PROCESS_VM_READ, false, server)
-            .map_err(|_| io::Error::other("another user's program has taken conjure's place"))?;
-        let _ = CloseHandle(process);
+    unsafe { GetNamedPipeServerProcessId(HANDLE(pipe.as_raw_handle()), &mut server)? };
+    match user_of(server) {
+        Ok(user) if user == user_of(std::process::id())? => Ok(pipe),
+        _ => Err(io::Error::other("another user's program has taken conjure's place")),
     }
-    Ok(pipe)
+}
+
+/// The Windows user a process runs as. A process can let others open it, but cannot
+/// change whose it is.
+fn user_of(pid: u32) -> io::Result<String> {
+    unsafe {
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid)?;
+        let process = OwnedHandle::from_raw_handle(process.0);
+        let mut token = HANDLE::default();
+        OpenProcessToken(HANDLE(process.as_raw_handle()), TOKEN_QUERY, &mut token)?;
+        let token = OwnedHandle::from_raw_handle(token.0);
+        // Room for the struct and the longest id it can point to, aligned for its pointer.
+        let mut user = [0u64; 16];
+        let size = size_of_val(&user) as u32;
+        GetTokenInformation(
+            HANDLE(token.as_raw_handle()), TokenUser, Some(user.as_mut_ptr().cast()), size, &mut 0,
+        )?;
+        let mut text = PWSTR::null();
+        ConvertSidToStringSidW((*user.as_ptr().cast::<TOKEN_USER>()).User.Sid, &mut text)?;
+        let id = text.to_hstring().to_string();
+        let _ = LocalFree(Some(HLOCAL(text.0.cast())));
+        Ok(id)
+    }
 }
 
 /// Otherwise the server inherits our output pipe and whoever ran us waits on it forever.
@@ -201,4 +228,16 @@ fn answer(pipe: &mut File, events: &EventLoopProxy<Ev>) -> io::Result<()> {
     let text = answer.recv_timeout(patience).unwrap_or_else(|_| format!("error: {NO_ANSWER}"));
     writeln!(pipe, "{}", json!(text))?;
     pipe.sync_all() // waits until the client has read it
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn knows_whose_process_it_is() {
+        assert!(user_of(std::process::id()).unwrap().starts_with("S-1-"));
+        // The Windows kernel, which is not ours.
+        assert_ne!(user_of(4).ok(), user_of(std::process::id()).ok());
+    }
 }

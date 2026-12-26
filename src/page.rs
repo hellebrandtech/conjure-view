@@ -5,6 +5,7 @@ use std::thread::sleep;
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
+use url::form_urlencoded;
 
 use crate::pipe;
 
@@ -84,7 +85,7 @@ impl Page {
             Some(find) => matching(text, find),
             None => cut(text, 0, max),
         };
-        Ok(format!("{}\n{}\n\n{shown}", page["title"].as_str().unwrap_or_default(), page["url"].as_str().unwrap_or_default()))
+        Ok(format!("{}\n{}\n\n{shown}", page["title"].as_str().unwrap_or_default(), hide_in_url(&plain(&page["url"]))))
     }
 
     /// The window's content as a base64 JPEG.
@@ -168,7 +169,7 @@ impl Page {
         for m in log["console"].as_array().into_iter().flatten() {
             let _ = write!(out, "{}: {}", plain(&m["level"]), plain(&m["text"]));
             if m["url"].as_str().is_some_and(|u| !u.is_empty()) {
-                let _ = write!(out, "  ({}:{})", plain(&m["url"]), m["line"]);
+                let _ = write!(out, "  ({}:{})", hide_in_url(&plain(&m["url"])), m["line"]);
             }
             out.push('\n');
         }
@@ -202,7 +203,7 @@ impl Page {
         for (title, key) in [("sent headers", "sent"), ("received headers", "received")] {
             let _ = writeln!(out, "\n{title}:");
             for (name, value) in r[key].as_object().into_iter().flatten() {
-                let value = if is_secret_header(name) { "(hidden)".into() } else { clip(&plain(value), 300) };
+                let value = if is_secret_header(name) { "(hidden)".into() } else { clip(&hide_in_url(&plain(value)), 300) };
                 let _ = writeln!(out, "  {name}: {value}");
             }
         }
@@ -213,7 +214,7 @@ impl Page {
             Ok(b) if b["base64Encoded"] == true => "(binary)".into(),
             Ok(b) => {
                 let text = b["body"].as_str().unwrap_or_default();
-                excerpt(&hide_in_json(text).unwrap_or(text.into()), find, from)
+                excerpt(&hide_received(text, &plain(&r["mime"])), find, from)
             }
             Err(e) => format!("(not available: {e})"),
         };
@@ -231,16 +232,16 @@ impl Page {
         let want = url.unwrap_or(&page);
         let (frame, want, _) = files
             .iter()
-            .find(|(_, u, _)| u == want)
+            .find(|(_, u, _)| u == want || hide_in_url(u) == want)
             .or_else(|| files.iter().find(|(_, u, _)| u.contains(want)))
             .ok_or("no such file on this page")?;
         let file = self.cdp("Page.getResourceContent", json!({ "frameId": frame, "url": want }))?;
         let text = if file["base64Encoded"] == true { "(binary)" } else { file["content"].as_str().unwrap_or_default() };
-        let mut out = format!("{want}\n\n{}", excerpt(text, find, from));
+        let mut out = format!("{}\n\n{}", hide_in_url(want), excerpt(text, find, from));
         if url.is_none() && find.is_none() && from == 0 {
             out.push_str("\n\nFiles (pass one as url to see it):\n");
             for (_, u, kind) in files.iter().filter(|(_, _, k)| ["Document", "Script", "Stylesheet"].contains(&k.as_str())).take(80) {
-                let _ = writeln!(out, "{kind} {}", clip(u, 200));
+                let _ = writeln!(out, "{kind} {}", clip(&hide_in_url(u), 200));
             }
         }
         Ok(out)
@@ -287,17 +288,35 @@ fn is_secret_header(name: &str) -> bool {
 
 /// The names forms and APIs give to what nobody but the user should see.
 fn is_secret_field(name: &str) -> bool {
-    let name = name.to_ascii_lowercase();
-    ["pass", "pin", "code", "otp"].contains(&name.as_str())
-        || ["passw", "passcode", "passphrase", "pwd", "token", "secret", "cvc", "cvv", "card", "ssn", "apikey", "api_key", "credential"]
-            .iter()
-            .any(|s| name.contains(s))
+    let mut words = String::new();
+    let mut before = ' ';
+    for c in name.chars() {
+        // userPin -> user pin
+        if !c.is_alphanumeric() || (before.is_lowercase() && c.is_uppercase()) {
+            words.push(' ');
+        }
+        if c.is_alphanumeric() {
+            words.extend(c.to_lowercase());
+        }
+        before = c;
+    }
+    let joined = words.replace(' ', "");
+    joined == "code"
+        || words.split(' ').any(|w| ["pass", "pin"].contains(&w))
+        || [
+            "passw", "passcode", "passphrase", "pwd", "token", "secret", "otp", "onetime", "cvc", "cvv", "card",
+            "ssn", "apikey", "credential", "authcode", "securitycode", "verificationcode", "verifycode", "smscode",
+        ]
+        .iter()
+        .any(|s| joined.contains(s))
 }
 
 /// `a=1&password=x` with the secrets taken out.
 fn hide_in_form(form: &str) -> String {
     let hide = |pair: &str| match pair.split_once('=') {
-        Some((name, _)) if is_secret_field(name) => format!("{name}=(hidden)"),
+        Some((name, _)) if form_urlencoded::parse(name.as_bytes()).any(|(name, _)| is_secret_field(&name)) => {
+            format!("{name}=(hidden)")
+        }
         _ => pair.to_string(),
     };
     form.split('&').map(hide).collect::<Vec<_>>().join("&")
@@ -305,10 +324,33 @@ fn hide_in_form(form: &str) -> String {
 
 fn hide_in_url(url: &str) -> String {
     // Sign-in pages hand over tokens after the # as well.
-    match url.find(['?', '#']) {
-        Some(i) => format!("{}{}", &url[..=i], hide_in_form(&url[i + 1..])),
-        None => url.into(),
+    let (rest, fragment) = url.split_once('#').map_or((url, None), |(rest, f)| (rest, Some(f)));
+    let mut out = match rest.split_once('?') {
+        Some((page, query)) => format!("{page}?{}", hide_in_form(query)),
+        None => rest.into(),
+    };
+    if let Some(fragment) = fragment {
+        // Some apps keep a whole address there: #/signed-in?token=x
+        let (page, query) = fragment.rsplit_once('?').map_or(("", fragment), |(p, q)| (p, q));
+        let mark = if page.is_empty() { "" } else { "?" };
+        let _ = write!(out, "#{page}{mark}{}", hide_in_form(query));
     }
+    out
+}
+
+/// What a server answered. Pages and scripts are left alone: they are what one debugs.
+fn hide_received(text: &str, mime: &str) -> String {
+    if mime.contains("form-urlencoded") {
+        return hide_in_form(text);
+    }
+    if let Some(json) = hide_in_json(text) {
+        return json;
+    }
+    if mime.contains("html") || mime.contains("javascript") || mime.contains("css") {
+        return text.into();
+    }
+    // One JSON value per line, or a first line that is there to stop other sites, like )]}'
+    text.split('\n').map(|line| hide_in_json(line).unwrap_or(line.into())).collect::<Vec<_>>().join("\n")
 }
 
 /// `None` when this is not JSON. The text stays as it was when there is nothing to hide.
@@ -444,6 +486,18 @@ mod tests {
         assert_eq!(hide_sent(r#"{ "want": 2, "code": 404 }"#), r#"{ "want": 2, "code": 404 }"#);
         assert_eq!(hide_in_url("https://a/cb?state=1&code=abc"), "https://a/cb?state=1&code=(hidden)");
         assert_eq!(hide_in_url("https://a/cb#access_token=abc&x=1"), "https://a/cb#access_token=(hidden)&x=1");
-        assert_eq!(hide_in_json("<html>password"), None);
+        assert_eq!(hide_in_url("https://a/?state=1#access_token=abc"), "https://a/?state=1#access_token=(hidden)");
+        assert_eq!(hide_in_url("https://a/#/in?token=abc"), "https://a/#/in?token=(hidden)");
+        assert_eq!(hide_in_url("https://a/b#part"), "https://a/b#part");
+        for name in ["userPin", "user[pass]", "one-time", "cardNumber", "OTPCode", "auth_code", "Password"] {
+            assert!(is_secret_field(name), "{name}");
+        }
+        for name in ["shipping", "countryCode", "passenger", "name", "spinner"] {
+            assert!(!is_secret_field(name), "{name}");
+        }
+        assert_eq!(hide_sent("%70assword=x&a=1"), "%70assword=(hidden)&a=1");
+        assert!(!hide_received(")]}'\n{\"id_token\":\"abc\"}", "application/json").contains("abc"));
+        assert_eq!(hide_received("access_token=abc&x=1", "application/x-www-form-urlencoded"), "access_token=(hidden)&x=1");
+        assert_eq!(hide_received("<html>password", "text/html"), "<html>password");
     }
 }

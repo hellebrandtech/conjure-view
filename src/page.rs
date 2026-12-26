@@ -1,0 +1,373 @@
+//! Reading, working and debugging the page in a window.
+
+use std::fmt::Write;
+use std::thread::sleep;
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+
+use crate::pipe;
+
+type Res<T> = Result<T, String>;
+
+const MAX: usize = 8000;
+
+pub struct Page {
+    pub id: String,
+}
+
+impl Page {
+    fn ask(&self, command: &[&str]) -> Res<String> {
+        let command: Vec<String> = command.iter().map(|s| s.to_string()).collect();
+        let reply = pipe::request_from_session(&command).map_err(|e| e.to_string())?;
+        match reply.strip_prefix("error: ") {
+            Some(e) => {
+                // The browser reports its own errors as {"code":..,"message":..}.
+                let inner = serde_json::from_str::<Value>(e).ok();
+                Err(inner.and_then(|v| v["message"].as_str().map(String::from)).unwrap_or(e.into()))
+            }
+            None => Ok(reply),
+        }
+    }
+
+    fn cdp(&self, method: &str, params: Value) -> Res<Value> {
+        let reply = self.ask(&["cdp", &self.id, method, &params.to_string()])?;
+        serde_json::from_str(&reply).map_err(|e| e.to_string())
+    }
+
+    fn frame(&self) -> Res<String> {
+        let tree = self.cdp("Page.getFrameTree", json!({}))?;
+        Ok(tree["frameTree"]["frame"]["id"].as_str().unwrap_or_default().into())
+    }
+
+    /// Calls `sm` from page.js.
+    fn sm(&self, call: &str) -> Res<Value> {
+        let world = self.cdp("Page.createIsolatedWorld", json!({ "frameId": self.frame()?, "worldName": "conjure" }))?;
+        let run = |expression: &str| {
+            let answer = self.cdp("Runtime.evaluate", json!({
+                "expression": expression, "contextId": world["executionContextId"], "returnByValue": true,
+            }))?;
+            value_of(&answer)
+        };
+        if run("typeof sm")? == "undefined" {
+            run(&format!("globalThis.sm = {}; 0", include_str!("page.js")))?;
+        }
+        run(&format!("sm.{call}"))
+    }
+
+    /// Waits until the page has loaded and stopped changing, or has had long enough.
+    fn settle(&self) -> Res<()> {
+        let give_up = Instant::now() + Duration::from_secs(10);
+        let mut before = String::new();
+        while Instant::now() < give_up {
+            if self.ask(&["loading", "--id", &self.id])? == "false" {
+                // An error here is a page in the middle of being replaced.
+                let now = match self.sm("pulse()") {
+                    Err(e) if e == pipe::NO_ANSWER => return Err(e),
+                    now => now.map(|v| v.to_string()).unwrap_or_default(),
+                };
+                if !now.is_empty() && now == before {
+                    break;
+                }
+                before = now;
+            }
+            sleep(Duration::from_millis(80));
+        }
+        Ok(())
+    }
+
+    pub fn read(&self, find: Option<&str>, max: usize) -> Res<String> {
+        self.settle()?;
+        let page = self.sm("read()")?;
+        let text = page["text"].as_str().unwrap_or_default();
+        let shown = match find {
+            Some(find) => matching(text, find),
+            None => cut(text, 0, max),
+        };
+        Ok(format!("{}\n{}\n\n{shown}", page["title"].as_str().unwrap_or_default(), page["url"].as_str().unwrap_or_default()))
+    }
+
+    /// The window's content as a base64 JPEG.
+    pub fn picture(&self) -> Res<String> {
+        self.settle()?;
+        let shot = self.cdp("Page.captureScreenshot", json!({ "format": "jpeg", "quality": 75 }))?;
+        Ok(shot["data"].as_str().unwrap_or_default().into())
+    }
+
+    pub fn click(&self, at: u64) -> Res<String> {
+        self.pretend_focus()?;
+        let spot = self.sm(&format!("locate({at})"))?;
+        for kind in ["mousePressed", "mouseReleased"] {
+            self.cdp("Input.dispatchMouseEvent", json!({
+                "type": kind, "x": spot["x"], "y": spot["y"], "button": "left", "clickCount": 1,
+            }))?;
+        }
+        let _ = self.sm("done()"); // fails if the click already led to a new page
+        self.after()
+    }
+
+    pub fn type_text(&self, at: Option<u64>, text: &str, keep: bool, enter: bool) -> Res<String> {
+        self.pretend_focus()?;
+        let call = format!("focus({}, {}, {keep})", at.unwrap_or(0), json!(text));
+        if self.sm(&call)? == true {
+            if text.is_empty() && !keep {
+                self.key("Delete", 46, "")?;
+            } else {
+                self.cdp("Input.insertText", json!({ "text": text }))?;
+            }
+        }
+        if enter {
+            self.key("Enter", 13, "\r")?;
+        }
+        self.after()
+    }
+
+    fn key(&self, key: &str, code: u32, text: &str) -> Res<()> {
+        for kind in ["keyDown", "keyUp"] {
+            let text = if kind == "keyDown" { text } else { "" };
+            self.cdp("Input.dispatchKeyEvent", json!({
+                "type": kind, "key": key, "code": key, "windowsVirtualKeyCode": code, "text": text,
+            }))?;
+        }
+        Ok(())
+    }
+
+    /// The window never takes the user's keyboard, so the page has to be told it is in front.
+    fn pretend_focus(&self) -> Res<()> {
+        self.cdp("Emulation.setFocusEmulationEnabled", json!({ "enabled": true })).map(drop)
+    }
+
+    /// What the page looks like once an action has had its effect.
+    fn after(&self) -> Res<String> {
+        sleep(Duration::from_millis(120));
+        self.read(None, MAX)
+    }
+
+    pub fn run_js(&self, code: &str) -> Res<String> {
+        self.settle()?;
+        let answer = self.cdp("Runtime.evaluate", json!({
+            "expression": code, "returnByValue": true, "awaitPromise": true, "replMode": true, "timeout": 5000,
+        }))?;
+        let value = value_of(&answer)?;
+        let text = match value {
+            Value::Null => answer["result"]["description"].as_str().unwrap_or("undefined or null").into(),
+            Value::String(s) => s,
+            other => serde_json::to_string_pretty(&other).unwrap(),
+        };
+        Ok(cut(&text, 0, MAX))
+    }
+
+    pub fn console(&self, find: Option<&str>) -> Res<String> {
+        self.settle()?;
+        // The first time, the browser answers this by replaying what the page already logged.
+        self.cdp("Log.enable", json!({}))?;
+        self.cdp("Runtime.enable", json!({}))?;
+        sleep(Duration::from_millis(100));
+        let log = self.log()?;
+        let mut out = String::new();
+        for m in log["console"].as_array().into_iter().flatten() {
+            let _ = write!(out, "{}: {}", plain(&m["level"]), plain(&m["text"]));
+            if m["url"].as_str().is_some_and(|u| !u.is_empty()) {
+                let _ = write!(out, "  ({}:{})", plain(&m["url"]), m["line"]);
+            }
+            out.push('\n');
+        }
+        Ok(listing(&out, find, "The console is empty."))
+    }
+
+    pub fn network(&self, find: Option<&str>) -> Res<String> {
+        self.settle()?;
+        let log = self.log()?;
+        let mut out = String::new();
+        for r in log["network"].as_array().into_iter().flatten() {
+            let status = match (&r["error"], &r["status"]) {
+                (Value::String(e), _) => e.clone(),
+                (_, Value::Null) => "pending".into(),
+                (_, s) => s.to_string(),
+            };
+            let kb = r["bytes"].as_f64().unwrap_or(0.0) / 1024.0;
+            let _ = writeln!(
+                out, "{} {status} {} {} {kb:.1}KB {}ms id={}",
+                plain(&r["method"]), plain(&r["type"]), clip(&plain(&r["url"]), 200), r["ms"].as_f64().unwrap_or(0.0), plain(&r["id"]),
+            );
+        }
+        Ok(listing(&out, find, "No requests recorded."))
+    }
+
+    pub fn request(&self, id: &str, find: Option<&str>, from: usize) -> Res<String> {
+        let log = self.log()?;
+        let all = log["network"].as_array().map(Vec::as_slice).unwrap_or_default();
+        let r = all.iter().rev().find(|r| r["id"] == id).ok_or("no request with that id; list the network again")?;
+        let mut out = format!("{} {}\nstatus {}  {}\n", plain(&r["method"]), plain(&r["url"]), r["status"], plain(&r["mime"]));
+        for (title, key) in [("sent headers", "sent"), ("received headers", "received")] {
+            let _ = writeln!(out, "\n{title}:");
+            for (name, value) in r[key].as_object().into_iter().flatten() {
+                let value = if is_secret_header(name) { "(hidden)".into() } else { clip(&plain(value), 300) };
+                let _ = writeln!(out, "  {name}: {value}");
+            }
+        }
+        if let Some(sent) = r["body"].as_str() {
+            let _ = writeln!(out, "\nsent body:\n{}", clip(sent, 2000));
+        }
+        let body = match self.cdp("Network.getResponseBody", json!({ "requestId": id })) {
+            Ok(b) if b["base64Encoded"] == true => "(binary)".into(),
+            Ok(b) => excerpt(b["body"].as_str().unwrap_or_default(), find, from),
+            Err(e) => format!("(not available: {e})"),
+        };
+        Ok(format!("{out}\nresponse body:\n{body}"))
+    }
+
+    /// Without a `url`: the page's HTML as the server sent it, and the files it uses.
+    pub fn source(&self, url: Option<&str>, find: Option<&str>, from: usize) -> Res<String> {
+        self.settle()?;
+        self.cdp("Page.enable", json!({}))?;
+        let tree = self.cdp("Page.getResourceTree", json!({}))?;
+        let mut files = Vec::new();
+        collect(&tree["frameTree"], &mut files);
+        let page = plain(&tree["frameTree"]["frame"]["url"]);
+        let want = url.unwrap_or(&page);
+        let (frame, want, _) = files
+            .iter()
+            .find(|(_, u, _)| u == want)
+            .or_else(|| files.iter().find(|(_, u, _)| u.contains(want)))
+            .ok_or("no such file on this page")?;
+        let file = self.cdp("Page.getResourceContent", json!({ "frameId": frame, "url": want }))?;
+        let text = if file["base64Encoded"] == true { "(binary)" } else { file["content"].as_str().unwrap_or_default() };
+        let mut out = format!("{want}\n\n{}", excerpt(text, find, from));
+        if url.is_none() && find.is_none() && from == 0 {
+            out.push_str("\n\nFiles (pass one as url to see it):\n");
+            for (_, u, kind) in files.iter().filter(|(_, _, k)| ["Document", "Script", "Stylesheet"].contains(&k.as_str())).take(80) {
+                let _ = writeln!(out, "{kind} {}", clip(u, 200));
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn element(&self, at: u64) -> Res<String> {
+        Ok(cut(&plain(&self.sm(&format!("element({at})"))?), 0, MAX))
+    }
+
+    pub fn devtools(&self) -> Res<String> {
+        self.ask(&["devtools", "--id", &self.id])
+    }
+
+    fn log(&self) -> Res<Value> {
+        serde_json::from_str(&self.ask(&["log", "--id", &self.id])?).map_err(|e| e.to_string())
+    }
+}
+
+fn value_of(answer: &Value) -> Res<Value> {
+    let failure = &answer["exceptionDetails"];
+    if failure.is_object() {
+        let text = failure["exception"]["description"].as_str().or(failure["text"].as_str()).unwrap_or("script failed");
+        let first = text.lines().next().unwrap_or(text);
+        return Err(first.strip_prefix("Error: ").unwrap_or(first).into());
+    }
+    Ok(answer["result"]["value"].clone())
+}
+
+fn collect(tree: &Value, files: &mut Vec<(String, String, String)>) {
+    let frame = &tree["frame"];
+    files.push((plain(&frame["id"]), plain(&frame["url"]), "Document".into()));
+    for r in tree["resources"].as_array().into_iter().flatten() {
+        files.push((plain(&frame["id"]), plain(&r["url"]), plain(&r["type"])));
+    }
+    for child in tree["childFrames"].as_array().into_iter().flatten() {
+        collect(child, files);
+    }
+}
+
+fn is_secret_header(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    ["cookie", "authorization", "token", "api-key", "apikey", "secret", "csrf"].iter().any(|s| name.contains(s))
+}
+
+fn plain(v: &Value) -> String {
+    match v {
+        Value::String(s) => s.clone(),
+        Value::Null => String::new(),
+        other => other.to_string(),
+    }
+}
+
+fn clip(s: &str, max: usize) -> String {
+    let end = s.floor_char_boundary(max);
+    if end < s.len() { format!("{}\u{2026}", &s[..end]) } else { s.into() }
+}
+
+/// `max` bytes of `text` starting at `from`, saying how much there is in all.
+fn cut(text: &str, from: usize, max: usize) -> String {
+    let start = text.floor_char_boundary(from);
+    let end = text.floor_char_boundary(start.saturating_add(max));
+    match (start, end) {
+        (0, end) if end == text.len() => text.into(),
+        _ => format!("{}\n\n(showing {start}-{end} of {})", &text[start..end], text.len()),
+    }
+}
+
+/// The lines that contain `find`, whatever the case.
+fn matching(text: &str, find: &str) -> String {
+    let find = find.to_lowercase();
+    let hits: Vec<_> = text.lines().filter(|l| l.to_lowercase().contains(&find)).take(60).collect();
+    if hits.is_empty() { format!("Nothing contains \"{find}\".") } else { cut(&hits.join("\n"), 0, MAX) }
+}
+
+fn listing(text: &str, find: Option<&str>, empty: &str) -> String {
+    match find {
+        _ if text.is_empty() => empty.into(),
+        Some(find) => matching(text, find),
+        // The newest entries are at the end, and matter most.
+        None => {
+            let start = text.ceil_char_boundary(text.len().saturating_sub(MAX));
+            let older = if start > 0 { "(older entries left out; use find)\n" } else { "" };
+            format!("{older}{}", &text[start..])
+        }
+    }
+}
+
+/// Source code: part of it, or the surroundings of each match. Files are often one
+/// enormous line, so matches are cut by characters and not by lines.
+fn excerpt(text: &str, find: Option<&str>, from: usize) -> String {
+    let Some(find) = find.filter(|f| !f.is_empty()) else { return cut(text, from, MAX) };
+    // Changing only ASCII keeps every position the same as in `text`.
+    let (haystack, needle) = (text.to_ascii_lowercase(), find.to_ascii_lowercase());
+    let mut out = String::new();
+    let (mut at, mut count) = (from.min(text.len()), 0);
+    at = text.ceil_char_boundary(at);
+    while let Some(i) = haystack[at..].find(&needle).map(|i| i + at) {
+        count += 1;
+        let start = text.floor_char_boundary(i.saturating_sub(200));
+        let end = text.ceil_char_boundary((i + needle.len() + 200).min(text.len()));
+        let line = text[..i].matches('\n').count() + 1;
+        let _ = writeln!(out, "--- line {line}, position {i}\n{}", &text[start..end]);
+        at = end;
+        if count == 15 {
+            let _ = writeln!(out, "(more may follow; pass from={end})");
+            break;
+        }
+    }
+    if count == 0 { format!("Nothing contains \"{find}\".") } else { out }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cutting_never_splits_a_character() {
+        let text = "é".repeat(100);
+        assert!(cut(&text, 1, 11).starts_with("ééééé"));
+        assert_eq!(cut("short", 0, 100), "short");
+        assert!(cut("short", 99, 10).contains("5-5 of 5"));
+        assert!(excerpt(&format!("{text}FIND{text}"), Some("find"), 3).contains("éFINDé"));
+        assert!(excerpt("abc", Some("zzz"), 0).starts_with("Nothing"));
+    }
+
+    #[test]
+    fn sign_in_headers_are_hidden() {
+        for name in ["Cookie", "set-cookie", "Authorization", "X-CSRF-Token", "x-api-key"] {
+            assert!(is_secret_header(name), "{name}");
+        }
+        assert!(!is_secret_header("content-type"));
+    }
+}

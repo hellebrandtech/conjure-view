@@ -1,0 +1,16 @@
+[package]
+name = "conjure"
+version = "0.3.0"
+edition = "2024"
+
+[dependencies]
+base64 = "0.23.1"
+serde_json = "1.0.157"
+tao = "0.38.0"
+url = "2.5.9"
+webview2-com = "0.39.1"
+windows = { version = "0.62.2", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Graphics_Imaging", "Win32_System_Com", "Win32_System_DataExchange", "Win32_System_Memory", "Win32_System_Ole", "Win32_System_SystemInformation", "Win32_UI_Shell", "Win32_System_Pipes", "Win32_Storage_FileSystem", "Win32_Security", "Win32_System_IO", "Win32_System_Threading"] }
+wry = "0.58.2"
+
+[profile.release]
+strip = true

@@ -1,0 +1,20 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "conjure",
+  "version": "0.3.0",
+  "description": "A browser for your AI that you can watch: web pages, PDFs, pictures and videos in windows of any shape on any of your screens. Windows only.",
+  "extensions": {
+    "com.openai": {
+      "interface": {
+        "displayName": "Conjure",
+        "shortDescription": "Put pages, PDFs and videos on your screens and work web pages while you watch.",
+        "category": "Productivity",
+        "capabilities": ["Read", "Write"],
+        "defaultPrompt": [
+          "Conjure this PDF up on my portrait screen.",
+          "Open this site and tell me what it is calling behind the scenes."
+        ]
+      }
+    }
+  }
+}

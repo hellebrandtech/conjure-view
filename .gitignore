@@ -1,0 +1,5 @@
+/target
+*.exe
+*.mcpb
+tests/home*
+tests/look.jpg

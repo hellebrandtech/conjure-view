@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "conjure": {
+      "command": "${CLAUDE_PLUGIN_ROOT}/server/conjure.exe",
+      "args": ["mcp"]
+    }
+  }
+}

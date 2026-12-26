@@ -1,0 +1,30 @@
+{
+  "manifest_version": "0.3",
+  "name": "conjure",
+  "display_name": "Conjure",
+  "version": "0.3.0",
+  "description": "A browser Claude shows you in windows of any shape, on any of your screens.",
+  "long_description": "Ask Claude to put a web page, PDF, picture or video on one of your screens. It can also read the page, click, type and use developer tools while you watch.\n\nEverything runs on this PC. Logins made in its windows are kept in the .conjure folder of your user profile.",
+  "author": { "name": "Paul Hellebrand" },
+  "icon": "icon.png",
+  "server": {
+    "type": "binary",
+    "entry_point": "server/conjure.exe",
+    "mcp_config": {
+      "command": "${__dirname}/server/conjure.exe",
+      "args": ["mcp"]
+    }
+  },
+  "tools": [
+    { "name": "show", "description": "Open a web page, PDF, picture, video or text file in a window" },
+    { "name": "arrange", "description": "Move, resize, reshape or mute a window" },
+    { "name": "close", "description": "Close a window" },
+    { "name": "screens", "description": "List screens and open windows" },
+    { "name": "read", "description": "Read the page in a window" },
+    { "name": "click", "description": "Click something on the page" },
+    { "name": "type", "description": "Type into a field" },
+    { "name": "inspect", "description": "Page source, console, network, styles and developer tools" },
+    { "name": "run_js", "description": "Run JavaScript in the page" }
+  ],
+  "compatibility": { "platforms": ["win32"] }
+}

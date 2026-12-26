@@ -60,5 +60,7 @@
     }, 1500);
   };
   // mouseover as well: over an iframe (a PDF) it is the only event this page gets.
-  for (const type of ['mousemove', 'mouseover']) window.addEventListener(type, reveal, true);
+  // Not while a button is down: the bar would come between a press and its release, and the
+  // page would never get the click.
+  for (const type of ['mousemove', 'mouseover']) window.addEventListener(type, (event) => event.buttons || reveal(), true);
 })();

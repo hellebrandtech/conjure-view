@@ -2,6 +2,10 @@
 
 A browser for your AI that you can watch. The command is `conjure`, so just say "conjure that up".
 
+[![Conjure View changing its windows into a cat, a fish, a ghost, a star, a cloud and a cactus](docs/demo.webp)](docs/demo.mp4)
+
+[Watch the demo](docs/demo.mp4), 31 seconds with sound.
+
 Ask for something and it appears on your screen: a web page, PDF, picture, video or text file, in a
 borderless window of any shape, on any of your monitors. The AI can also read the page, click, type
 and debug it while you look on. An orange ring shows where it clicks.

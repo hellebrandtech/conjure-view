@@ -371,11 +371,13 @@ fn hide_sent(body: &str) -> String {
     if let Some(json) = hide_in_json(body) {
         return json;
     }
-    let is_form = body.contains('=') && body.chars().all(|c| c.is_alphanumeric() || "%+-_.~[]*&=".contains(c));
+    let is_form = body.contains('=') && body.chars().all(|c| c.is_alphanumeric() || "%+-_.~[]*!'()&=".contains(c));
     if is_form {
         return hide_pairs(body, &['&']);
     }
-    if body.split(|c: char| !c.is_alphanumeric() && c != '_' && c != '-').any(is_secret_field) {
+    let decoded: String = form_urlencoded::parse(body.as_bytes()).map(|(name, value)| format!("{name} {value} ")).collect();
+    let mentions = |text: &str| text.split(|c: char| !c.is_alphanumeric() && c != '_' && c != '-').any(is_secret_field);
+    if mentions(body) || mentions(&decoded) {
         return "(hidden: it may hold a password or a sign-in token)".into();
     }
     body.into()
@@ -485,7 +487,7 @@ mod tests {
         for url in ["https://a/#access_token=abc&state=/x?y=1", "https://a/#/in?token=abc&next=/x?y=1", "https://a/?token=q?abc", "https://a/?token=q?x=abc", "https://a/?token=q?x=1?abc&b=2"] {
             assert!(!hide_in_url(url).contains("abc"), "{url}");
         }
-        for body in ["password=x?abc&a=1", "user=paul\r\npassword=abc", "a=1;token=abc", "a=1&b=\"token\":\"abc\""] {
+        for body in ["password=x?abc&a=1", "user=paul\r\npassword=abc", "a=1;token=abc", "a=1&b=\"token\":\"abc\"", "user%5Bpass%5D=abc!", "user%5Bpin%5D=abc&note=hi,"] {
             assert!(!hide_sent(body).contains("abc"), "{body}");
         }
         for text in ["for(;;);{\"token\":\n\"abc\"}", "{\"a\":1}\n{\"token\":\"abc\"}", "data: {\"token\":\"abc\"}\n\ndata: [DONE]", "{\"token\":\"abc\", oops", "token=abc;{\"a\":1}", "{\"a\":1,\"url\":\"x=1&y=2\",\"otp\":\"abc\",}", "auth_code: abc"] {

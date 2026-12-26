@@ -1,17 +1,35 @@
-# Conjure View
+<p align="center">
+  <a href="docs/ad.mp4"><img src="docs/banner.webp" width="100%" alt="Conjure View, the browser your AI drives. Asked to, its window turns into a cat, a ghost, a fish and a cactus."></a>
+</p>
 
-A browser for your AI that you can watch. The command is `conjure`, so just say "conjure that up".
+<p align="center">
+  <b><a href="https://github.com/hellebrandtech/conjure-view/releases/latest">Download it free</a></b>
+  &nbsp;·&nbsp; <a href="docs/ad.mp4">Watch the ad</a>, sound on
+  &nbsp;·&nbsp; <a href="#install">Install</a>
+</p>
 
-[![Conjure View changing its windows into a cat, a fish, a ghost, a star, a cloud and a cactus](docs/demo.webp)](docs/demo.mp4)
+Tell your AI "conjure that up" and it appears on your screen: a web page, PDF, picture, video or text
+file, in a borderless window of any shape, on any of your monitors. Then watch it work. It reads the
+page, clicks, types and debugs, and an orange ring shows where it clicks.
 
-[Watch the demo](docs/demo.mp4), 31 seconds with sound.
+<p align="center">
+  <img src="docs/shapes.webp" width="32%" alt="Any shape: four real windows, cut out as a cat, a ghost, a fish and a cactus.">
+  <img src="docs/works.webp" width="32%" alt="It types, it clicks: the AI fills in a coffee order. Not sped up.">
+  <img src="docs/screens.webp" width="32%" alt="Every screen: three monitors on a desk, each with its own window.">
+</p>
 
-Ask for something and it appears on your screen: a web page, PDF, picture, video or text file, in a
-borderless window of any shape, on any of your monitors. The AI can also read the page, click, type
-and debug it while you look on. An orange ring shows where it clicks.
+Works with **Claude Code, Claude Desktop, Codex and the ChatGPT desktop app**, on Windows. It is one
+2 MB program written in Rust, using the WebView2 browser that comes with Windows 11.
 
-It is one Windows program written in Rust, using the WebView2 browser that comes with Windows 11. It
-works with Claude Code, Claude Desktop, Codex and the ChatGPT desktop app.
+## Things to say to it
+
+> Conjure up this PDF on my other screen.
+
+> Put my site on the tall monitor and tell me what looks broken.
+
+> Fill in this form, but let me press the button.
+
+> Make it a cat.
 
 ## Install
 
@@ -31,9 +49,9 @@ signed yet, so Windows may warn you about it.
       codex plugin marketplace add C:\path\to\conjure
       codex plugin add conjure@conjure
 
-Then ask for something: "Conjure up this PDF on my other screen."
+Then say "conjure up a cat". Or something useful.
 
-## Try it
+## Or drive it yourself
 
     conjure show https://example.com
     conjure show C:\path\to\report.pdf --monitor 2 --size 900x1200 --at top-right
@@ -73,3 +91,7 @@ The two scripts open real windows, and expect at least four screens.
 ## License
 
 [MIT](LICENSE). The downloads include the licenses of the open-source parts.
+
+<br>
+
+<p align="center"><img src="docs/again.webp" width="100%" alt="ok make it a cat again"></p>

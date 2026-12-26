@@ -1,5 +1,5 @@
 <p align="center">
-  <a href="docs/ad.mp4"><img src="docs/banner.webp" width="100%" alt="Conjure View, the browser your AI drives. Asked to, its window turns into a cat, a ghost, a fish and a cactus."></a>
+  <a href="docs/ad.mp4"><img src="docs/banner.webp" width="100%" alt="Conjure View, the fast, light browser for AI. Asked to read a page, it hands the AI 7,186 characters where the usual way hands it 30,673. It fills in a coffee order in half a second. Then it turns into a cat."></a>
 </p>
 
 <p align="center">
@@ -8,18 +8,42 @@
   &nbsp;·&nbsp; <a href="#install">Install</a>
 </p>
 
-Tell your AI "conjure that up" and it appears on your screen: a web page, PDF, picture, video or text
-file, in a borderless window of any shape, on any of your monitors. Then watch it work. It reads the
-page, clicks, types and debugs, and an orange ring shows where it clicks.
+A browser made for your AI: light on your computer, and light on what the AI has to read. It gets each
+page as short text with numbered buttons and fields, so it can read, click, type and debug quickly. You
+watch it work, with an orange ring where it clicks, on any of your screens, in a window of any shape.
 
 <p align="center">
+  <img src="docs/less.webp" width="32%" alt="4x less to read: one GitHub page is 7,186 characters with Conjure View and 30,673 the usual way.">
+  <img src="docs/works.webp" width="32%" alt="Half a second: four fields, a checkbox and a button on an order form. Not sped up.">
   <img src="docs/shapes.webp" width="32%" alt="Any shape: four real windows, cut out as a cat, a ghost, a fish and a cactus.">
-  <img src="docs/works.webp" width="32%" alt="It types, it clicks: the AI fills in a coffee order. Not sped up.">
-  <img src="docs/screens.webp" width="32%" alt="Every screen: three monitors on a desk, each with its own window.">
 </p>
 
 Works with **Claude Code, Claude Desktop, Codex and the ChatGPT desktop app**, on Windows. It is one
 2 MB program written in Rust, using the WebView2 browser that comes with Windows 11.
+
+## How fast, how light
+
+Next to [Playwright MCP](https://github.com/microsoft/playwright-mcp), a popular way to give an AI a
+browser, doing the same steps on the same PC:
+
+| | Conjure View | Playwright MCP |
+|---|--:|--:|
+| This project's page, as the AI reads it | **7,186** characters | 30,673 |
+| Hacker News, as the AI reads it | **6,765** characters | 44,575 |
+| Tool descriptions the AI carries around | **5,945** characters | 21,857 |
+| Fill in a form and send it | **0.5 s** | 1.2 s |
+| First page on screen | **0.05 s** | 0.7 s |
+| Next page on screen | 0.03 s | 0.03 s |
+| Memory with one page open | **289 MB** | 542 MB |
+
+Less to read means fewer tokens, and more room for your work. The words are still there: on every page
+we tried, both tools gave the AI at least 96% of them. What goes is link addresses and layout.
+
+The small print: times are the browser's part, and your AI's thinking comes on top. The first page is
+that quick because a hidden window is kept ready. Both use the same kind of engine, so websites
+themselves load about equally fast. Playwright does things this does not, such as uploads, several tabs
+and other browsers. Measured on 26 December 2026 with Conjure View 0.3.4 and Playwright MCP
+1.67.0-alpha; the script is [`tests/speed.mjs`](tests/speed.mjs).
 
 ## Things to say to it
 
@@ -85,8 +109,9 @@ With [Rust](https://rustup.rs) installed, this puts `conjure.exe` in `plugin/ser
     cargo test
     node tests/pages.mjs plugin\server\conjure.exe tests
     node tests/windows.mjs plugin\server\conjure.exe tests
+    node tests/speed.mjs plugin\server\conjure.exe
 
-The two scripts open real windows, and expect at least four screens.
+The scripts open real windows. The first two expect at least four screens; the last needs Chrome.
 
 ## License
 

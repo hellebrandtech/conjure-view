@@ -288,13 +288,15 @@ impl App {
         layout::apply_shape(hwnd(&shown.window), &shown.shape, rect.w, rect.h);
         shown.window.set_content_protection(!opts.shareable);
         shown.shareable = opts.shareable;
-        shown.window.set_title(&format!("conjure: {what}"));
         shown.target = what;
         shown.log.borrow_mut().clear();
         shown.loading.set(true);
         let loaded = set_muted(&shown.webview, opts.mute)
             .and_then(|_| shown.webview.load_url(&url).map_err(|e| e.to_string()));
         if !open {
+            // The taskbar shows this, in screen shares too: the name, never the address.
+            let name = id.split_once('-').filter(|(s, _)| s.strip_prefix('s').is_some_and(|n| n.parse::<u32>().is_ok()));
+            shown.window.set_title(&format!("conjure: {}", name.map_or(id, |(_, name)| name)));
             // tao's own `set_visible` would take the keyboard.
             let _ = unsafe { ShowWindow(hwnd(&shown.window), SW_SHOWNOACTIVATE) };
             // Get the next one ready, once this page has had time to appear.

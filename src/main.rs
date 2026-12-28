@@ -26,10 +26,12 @@ use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy, EventLoopWi
 use tao::platform::windows::{WindowBuilderExtWindows, WindowExtWindows};
 use tao::window::{ResizeDirection, Window, WindowBuilder, WindowId};
 use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_8;
-use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND};
+use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::Threading::{INFINITE, OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject};
+use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
     HWND_NOTOPMOST, HWND_TOPMOST, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowPos, ShowWindow,
+    WM_NCACTIVATE, WM_NCPAINT,
 };
 use windows::core::{BOOL, Interface};
 use wry::{
@@ -321,6 +323,7 @@ impl App {
             .with_inner_size(PhysicalSize::new(800, 600))
             .build(target)
             .map_err(|e| e.to_string())?;
+        let _ = unsafe { SetWindowSubclass(hwnd(&window), Some(frameless), 1, 0) };
 
         let loading = Rc::new(Cell::new(false));
         let (started, finished) = (loading.clone(), loading.clone());
@@ -469,6 +472,19 @@ fn current(window: &Window) -> Rect {
 fn put(window: &Window, rect: Rect) {
     window.set_outer_position(PhysicalPosition::new(rect.x, rect.y));
     window.set_inner_size(PhysicalSize::new(rect.w, rect.h));
+}
+
+/// Without this, Windows draws an old title bar over a window with a shape each time it gains
+/// or loses the keyboard, which shows as it closes.
+unsafe extern "system" fn frameless(
+    window: HWND, message: u32, w: WPARAM, l: LPARAM, _id: usize, _data: usize,
+) -> LRESULT {
+    match message {
+        WM_NCPAINT => LRESULT(0),
+        // -1 means: do not draw the frame.
+        WM_NCACTIVATE => unsafe { DefSubclassProc(window, message, w, LPARAM(-1)) },
+        _ => unsafe { DefSubclassProc(window, message, w, l) },
+    }
 }
 
 /// In front of what is there now, without staying there and without taking the keyboard.

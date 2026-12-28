@@ -170,7 +170,7 @@ dependencies = [
 
 [[package]]
 name = "conjure"
-version = "0.3.5"
+version = "0.3.6"
 dependencies = [
  "base64",
  "serde_json",

@@ -23,6 +23,8 @@ they watch; an orange ring shows them where you click.
 - Windows are hidden from screenshots and screen shares. Pass `shareable` only when the user asks.
 - Use `mute` for anything with sound unless the user asked to hear it.
 - One good window beats four.
+- Other windows can cover yours; you can still read and work it. Showing or moving it brings it to the front.
+- The user can drag a corner to resize a window, so its size may not be what you asked for.
 - To copy or save what a window shows, the user presses the camera on the bar that appears when they move
   the mouse to the top of it. "Copy image" on the right-click menu takes only one layer of the page.
 

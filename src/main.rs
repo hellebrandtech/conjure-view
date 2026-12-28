@@ -24,10 +24,13 @@ use tao::dpi::{PhysicalPosition, PhysicalSize};
 use tao::event::{Event, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy, EventLoopWindowTarget};
 use tao::platform::windows::{WindowBuilderExtWindows, WindowExtWindows};
-use tao::window::{Window, WindowBuilder, WindowId};
+use tao::window::{ResizeDirection, Window, WindowBuilder, WindowId};
 use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_8;
 use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND};
 use windows::Win32::System::Threading::{INFINITE, OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject};
+use windows::Win32::UI::WindowsAndMessaging::{
+    HWND_NOTOPMOST, HWND_TOPMOST, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowPos, ShowWindow,
+};
 use windows::core::{BOOL, Interface};
 use wry::{
     NewWindowResponse, PageLoadEvent, PermissionResponse, WebContext, WebView, WebViewBuilder,
@@ -194,6 +197,7 @@ impl App {
                 let shown = self.get(&id)?;
                 let rect = layout::place(&opts, Some(current(&shown.window)), target)?;
                 put(&shown.window, rect);
+                raise(&shown.window);
                 Ok(format!("moved {id} to {rect}"))
             }
             "shape" => {
@@ -284,17 +288,19 @@ impl App {
         layout::apply_shape(hwnd(&shown.window), &shown.shape, rect.w, rect.h);
         shown.window.set_content_protection(!opts.shareable);
         shown.shareable = opts.shareable;
+        shown.window.set_title(&format!("conjure: {what}"));
         shown.target = what;
         shown.log.borrow_mut().clear();
         shown.loading.set(true);
         let loaded = set_muted(&shown.webview, opts.mute)
             .and_then(|_| shown.webview.load_url(&url).map_err(|e| e.to_string()));
         if !open {
-            shown.window.set_title(&format!("conjure: {id}"));
-            shown.window.set_visible(true);
+            // tao's own `set_visible` would take the keyboard.
+            let _ = unsafe { ShowWindow(hwnd(&shown.window), SW_SHOWNOACTIVATE) };
             // Get the next one ready, once this page has had time to appear.
             self.later(Duration::from_millis(1500), Ev::Warm);
         }
+        raise(&shown.window);
         self.windows.insert(id.to_string(), shown);
         loaded?;
         Ok(format!("showing in {id} at {rect}"))
@@ -305,9 +311,9 @@ impl App {
         let window = WindowBuilder::new()
             .with_decorations(false)
             .with_undecorated_shadow(false)
-            .with_resizable(false)
-            .with_always_on_top(true)
-            .with_skip_taskbar(true)
+            .with_minimizable(false)
+            .with_maximizable(false)
+            .with_min_inner_size(PhysicalSize::new(layout::SMALLEST, layout::SMALLEST))
             .with_focused(false)
             .with_visible(false)
             .with_inner_size(PhysicalSize::new(800, 600))
@@ -412,6 +418,14 @@ impl App {
             "drag" => {
                 let _ = shown.window.drag_window();
             }
+            "nw" | "ne" | "sw" | "se" => {
+                let _ = shown.window.drag_resize_window(match action {
+                    "nw" => ResizeDirection::NorthWest,
+                    "ne" => ResizeDirection::NorthEast,
+                    "sw" => ResizeDirection::SouthWest,
+                    _ => ResizeDirection::SouthEast,
+                });
+            }
             "mute" => {
                 let muted = is_muted(&shown.webview).unwrap_or(false);
                 let _ = set_muted(&shown.webview, !muted);
@@ -453,6 +467,17 @@ fn current(window: &Window) -> Rect {
 fn put(window: &Window, rect: Rect) {
     window.set_outer_position(PhysicalPosition::new(rect.x, rect.y));
     window.set_inner_size(PhysicalSize::new(rect.w, rect.h));
+}
+
+/// In front of what is there now, without staying there and without taking the keyboard.
+/// Windows does not let a program in the background simply ask to be in front, and tao's own
+/// `set_always_on_top` would take the keyboard.
+fn raise(window: &Window) {
+    for place in [HWND_TOPMOST, HWND_NOTOPMOST] {
+        let _ = unsafe {
+            SetWindowPos(hwnd(window), Some(place), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE)
+        };
+    }
 }
 
 fn audio(webview: &WebView) -> Result<ICoreWebView2_8, String> {

@@ -83,8 +83,10 @@ Then say "conjure up a cat". Or something useful.
     conjure list
     conjure quit
 
-Move the mouse to the top of a window for its buttons: drag, camera, mute, close. The camera copies
-the whole window as a picture and saves it in Pictures\conjure.
+Drag any corner of a window to resize it. Move the mouse over a window for its buttons: move, resize (for
+shapes without corners), camera, mute, close. The camera copies the whole window as a picture and saves it
+in Pictures\conjure. A window comes to the front when it is shown or moved, and other windows can cover it
+after that.
 
 ## Safety
 

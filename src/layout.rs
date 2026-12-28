@@ -11,6 +11,8 @@ use windows::Win32::Graphics::Gdi::{
 
 /// Gap between an anchored window and the edge of the monitor, in pixels.
 const MARGIN: i32 = 24;
+/// The least width and height of a window, in pixels.
+pub const SMALLEST: u32 = 40;
 
 #[derive(Default)]
 pub struct Opts {
@@ -133,8 +135,8 @@ fn place_on(screen: Rect, opts: &Opts, now: Option<Rect>) -> Result<Rect, String
         (None, Some(n)) => (n.w, n.h),
         (None, None) => (screen.w * 2 / 5, screen.h * 3 / 5),
     };
-    if w < 40 || h < 40 {
-        return Err("the window must be at least 40x40".into());
+    if w < SMALLEST || h < SMALLEST {
+        return Err(format!("the window must be at least {SMALLEST}x{SMALLEST}"));
     }
     let (sw, sh, iw, ih) = (screen.w as i32, screen.h as i32, w as i32, h as i32);
     let (x, y) = match opts.at.as_deref() {
